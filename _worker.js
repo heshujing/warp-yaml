@@ -1,11 +1,11 @@
-const Version = '1.0', Build = '2026-12-29 03:42:23';
+const Version = '1.0', Build = '2026-12-30 02:30:00';
 /* =============================================================================
  * WARP订阅管理面板 — WARP -> mihomo 订阅生成（Cloudflare Workers / Pages 单文件后端）
  *
  * 设计要点
  *   1. 单文件自包含（ESM），零外部依赖：Worker 与 Pages 高级模式共用同一入口。
- *   2. 鉴权不落库明文密码：会话标记 = md5(ADMIN + host + ua)，
- *      登录时用常数时间比较 md5(输入密码 + host + ua)，命中即下发 HttpOnly Cookie。
+ *   2. 鉴权不落库明文密码：登录时常数时间比较密码摘要，命中后下发 HMAC-SHA256 签名的会话令牌
+ *      （s1.<过期秒>.<签名>，密钥 = KV 随机会话密钥 + ADMIN，服务端强制 30 天过期）。
  *   3. 订阅 token 与管理员会话标记解耦：/sub?token=... 只要 token 对就出配置，
  *      因此 token 可以单独重置（旧链接立即失效）。token 记录 auth:subToken 每次直读 KV、
  *      不进 KV 内存缓存，所以重置后其它 isolate 不会继续按旧值放行（见第 3.1 节）。
@@ -17,15 +17,17 @@ const Version = '1.0', Build = '2026-12-29 03:42:23';
  * 环境绑定
  *   ADMIN            必需，管理员密码明文（一切鉴权的根基）
  *   KV               必需，KV 命名空间
- *   ADMIN_RAW_BASE   可选，管理页静态资源源地址
+ *   ADMIN_RAW_BASE   可选，管理页静态资源与 ips.json 的远程源地址
+ *                    （管理页优先用部署包自带的 ASSETS，只有未绑定 ASSETS 时才回退到这里）
+ *   ASSETS           可选，静态资源绑定（Workers 由 wrangler.toml [assets] 声明，Pages 自动提供）
  *   KV_CACHE_TTL     可选，KV 内存缓存 TTL（单位：秒，默认 300 即 5 分钟，上限同样为 300）；
  *                    配置值超出上限会被截断为 300 秒；0 或负数关闭缓存，非法值回退默认，
- *                    读写全部直连 KV（见第 3.1 节）。缓存只覆盖 WARP 凭证
- *                    （warp:wg:v1 / warp:masque:v1）；订阅 token（auth:subToken）、
+ *                    读写全部直连 KV（见第 3.1 节）。缓存只覆盖 WARP 凭证与会话密钥
+ *                    （warp:wg:v1 / warp:masque:v1 / auth:session:v1）；订阅 token（auth:subToken）、
  *                    VPN Gate 库存（vpngate:pool:v2）与链式节点（chain:nodes:v1）任何情况下都直读 KV
  *
  * 路由
- *   GET  /                    登录页（反代 raw，失败回退内置页）
+ *   GET  /                    登录页（ASSETS 优先，其次反代 raw，失败回退内置页）
  *   POST /api/login           登录（失败计数为 isolate 级纯内存，不读不写 KV，见第 11.1 节）
  *   POST /api/logout          退出
  *   GET  /api/status          面板状态（自动创建订阅 token）
@@ -43,7 +45,7 @@ const Version = '1.0', Build = '2026-12-29 03:42:23';
  *   GET  /stats               公开统计（免鉴权、不读 KV；别名 /api/stats）：实时拉取 admin/ips.json 后
  *                             输出 JSON `{"ok":true,"AmneziaWG":n,"MASQUE_H2":n,"MASQUE_H3":n,"total":n}`（详见 handleStats）
  *   GET  /admin               301 -> /admin/
- *   GET  /admin/*             反代管理页静态资源
+ *   GET  /admin/*             管理页静态资源（ASSETS 优先，其次反代 raw）
  * ========================================================================== */
 
 /* ------------------------------ 1. 常量 ------------------------------ */
@@ -91,6 +93,8 @@ const EDGE_PUBLIC_KEY_FALLBACK =
 const KV_WG = "warp:wg:v1";
 const KV_MASQUE = "warp:masque:v1";
 const KV_SUB_TOKEN = "auth:subToken";
+// 会话签名密钥 {secret, ts}：首次登录时随机生成，走 KV 内存缓存（见第 4 节「会话令牌」）。
+const KV_SESSION = "auth:session:v1";
 // 订阅 token 记录 {token, ts}：故意不进 KV 内存缓存，每次直读（重置后旧 token 立刻失效，见第 3.1 节）。
 // 注：登录失败计数不再落 KV，改为 isolate 级内存 Map（第 11.1 节 LOGIN_FAIL_STORE）。
 // 旧版本曾写入的登录失败计数 KV 键已废弃，本版本对它不再有任何读 / 写 / 删操作。
@@ -111,7 +115,13 @@ const LOGIN_FAIL_STORE_MAX = 4096;       // 内存计数条目上限，防伪造
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
 const TEXT_HEADERS = { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" };
-const HTML_HEADERS = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" };
+// 页面类响应的安全头：禁止被嵌入 iframe（防点击劫持）、禁止 MIME 嗅探、不外发 Referer。
+const SECURITY_HEADERS = {
+    "x-frame-options": "DENY",
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "no-referrer",
+};
+const HTML_HEADERS = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", ...SECURITY_HEADERS };
 // 已登录访问登录页时直接跳转面板。跳转结果取决于请求方是否持有有效会话，
 // 必须 no-store，避免被浏览器 / CDN 缓存后误发给未登录用户（或让已登录用户卡在登录页）。
 const LOGIN_REDIRECT_HEADERS = { location: "/admin/", "cache-control": "no-store" };
@@ -295,11 +305,11 @@ function safeEqual(a, b) {
  * ------------------------------------------------------------------------- */
 
 /**
- * 走内存缓存的 KV 键白名单：仅 WARP 凭证（warp:wg:v1 / warp:masque:v1）。
+ * 走内存缓存的 KV 键白名单：WARP 凭证（warp:wg:v1 / warp:masque:v1）与会话签名密钥（auth:session:v1）。
  * 订阅 token（auth:subToken）、VPN Gate 库存（vpngate:pool:v2）与安全状态都不在其中，
  * 登录失败计数根本不落 KV——理由见第 3.1 节。
  */
-const KV_CACHE_KEYS = new Set([KV_WG, KV_MASQUE]);
+const KV_CACHE_KEYS = new Set([KV_WG, KV_MASQUE, KV_SESSION]);
 /** 默认缓存 TTL（毫秒，5 分钟）：也是默认值与上限，同时是凭证缓存的跨 isolate 最终一致最大延迟。 */
 const KV_CACHE_TTL_MS = 300000;
 /** 缓存 TTL 硬上限（毫秒，5 分钟）：env.KV_CACHE_TTL 超过它时一律截断到该值。 */
@@ -539,9 +549,93 @@ function requestUa(request) {
     return request.headers.get("user-agent") || "";
 }
 
-/** 会话标记 AUTH_KEY = md5(ADMIN + host + ua)。 */
-function authKey(env, host, ua) {
-    return md5(String(env.ADMIN) + host + ua);
+/* ---------------------------------------------------------------------------
+ * 会话令牌：`s1.<过期秒>.<base64url(HMAC-SHA256)>`
+ *
+ * 旧方案 md5(ADMIN + host + ua) 的问题：值固定不过期、退出登录无法让旧值失效、
+ * 浏览器升级（UA 变化）就掉登录，且 Cookie 一旦泄露即可离线爆破 ADMIN。
+ * 新方案：
+ *   - 签名密钥 = KV 里随机生成的 32 字节会话密钥（auth:session:v1）+ ADMIN 共同派生：
+ *     令牌里不含任何可离线爆破密码的信息；改 ADMIN 立即让全部旧会话失效。
+ *   - 服务端强制过期（COOKIE_MAX_AGE），只绑定 hostname，不再绑定 UA。
+ *   - 会话密钥走 KV 内存缓存（第 3.1 节白名单），每个 isolate 每 TTL 最多读 1 次 KV。
+ * ------------------------------------------------------------------------- */
+const SESSION_TOKEN_VERSION = "s1";
+const SESSION_CLOCK_SKEW_SEC = 60;
+
+const b64urlEncode = (u8) => b64(u8).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+
+function randomHex(byteLength) {
+    const bytes = crypto.getRandomValues(new Uint8Array(byteLength));
+    let out = "";
+    for (const b of bytes) out += b.toString(16).padStart(2, "0");
+    return out;
+}
+
+/** 读取（缺失时创建）KV 中的随机会话密钥；KV 不可用时返回空串。 */
+async function sessionSecret(env) {
+    if (!env || !env.KV) return "";
+    // 读失败必须直接放弃：若把「读失败」当成「不存在」去新建，会覆盖真实密钥、让全部会话掉线
+    let rec = null;
+    try {
+        rec = await kvGetJsonCached(env, KV_SESSION);
+    } catch {
+        return "";
+    }
+    if (rec && typeof rec.secret === "string" && rec.secret.length >= 32) return rec.secret;
+    const secret = randomHex(32);
+    const ok = await kvPutJson(env, KV_SESSION, { secret, ts: Date.now() });
+    return ok ? secret : "";
+}
+
+async function sessionHmacKey(env) {
+    const secret = await sessionSecret(env);
+    if (!secret || !env.ADMIN) return null;
+    return crypto.subtle.importKey(
+        "raw",
+        te.encode(`${secret}\n${String(env.ADMIN)}`),
+        { name: "HMAC", hash: "SHA-256" },
+        false,
+        ["sign"],
+    );
+}
+
+async function signSession(key, host, exp) {
+    const data = te.encode(`${SESSION_TOKEN_VERSION}|${host}|${exp}`);
+    return new Uint8Array(await crypto.subtle.sign("HMAC", key, data));
+}
+
+/** 签发会话令牌；失败（KV 不可写等）返回空串。 */
+async function issueSessionToken(env, host) {
+    const key = await sessionHmacKey(env);
+    if (!key) return "";
+    const exp = Math.floor(Date.now() / 1000) + COOKIE_MAX_AGE;
+    return `${SESSION_TOKEN_VERSION}.${exp}.${b64urlEncode(await signSession(key, host, exp))}`;
+}
+
+/** 校验单个会话令牌：格式 / 过期 / 签名（常数时间比较），任何异常都返回 false。 */
+async function verifySessionToken(key, host, token) {
+    try {
+        const parts = String(token || "").split(".");
+        if (parts.length !== 3 || parts[0] !== SESSION_TOKEN_VERSION) return false;
+        if (!/^\d{1,12}$/.test(parts[1])) return false;
+        const exp = Number(parts[1]);
+        const now = Math.floor(Date.now() / 1000);
+        if (exp <= now || exp > now + COOKIE_MAX_AGE + SESSION_CLOCK_SKEW_SEC) return false;
+        const provided = b64url(parts[2]);
+        return constantTimeEqual(provided, await signSession(key, host, exp));
+    } catch {
+        return false;
+    }
+}
+
+/** 常数时间比较两段文本的 SHA-256 摘要（长度无关，用于比对管理员密码）。 */
+async function digestEqual(a, b) {
+    const [x, y] = await Promise.all([
+        crypto.subtle.digest("SHA-256", te.encode(String(a))),
+        crypto.subtle.digest("SHA-256", te.encode(String(b))),
+    ]);
+    return constantTimeEqual(new Uint8Array(x), new Uint8Array(y));
 }
 
 function readCookie(request, name) {
@@ -560,12 +654,10 @@ function readCookie(request, name) {
 
 /**
  * 校验会话：Cookie -> X-Auth-Key -> Authorization: Bearer 依次尝试。
- * @returns {boolean}
+ * @returns {Promise<boolean>}
  */
-function requireAuth(request, env, host, ua) {
-    if (!env || !env.ADMIN) return false;
-    const expect = authKey(env, host === undefined ? requestHost(request) : host,
-        ua === undefined ? requestUa(request) : ua);
+async function requireAuth(request, env, host) {
+    if (!env || !env.ADMIN || !env.KV) return false;
     const candidates = [];
     const cookie = readCookie(request, COOKIE_NAME);
     if (cookie) candidates.push(cookie);
@@ -574,8 +666,17 @@ function requireAuth(request, env, host, ua) {
     const authz = request.headers.get("authorization") || "";
     const m = authz.match(/^Bearer\s+(.+)$/i);
     if (m) candidates.push(m[1].trim());
+    if (!candidates.length) return false;
+    let key = null;
+    try {
+        key = await sessionHmacKey(env);
+    } catch {
+        return false;
+    }
+    if (!key) return false;
+    const h = host === undefined ? requestHost(request) : host;
     for (const c of candidates) {
-        if (safeEqual(c, expect)) return true;
+        if (await verifySessionToken(key, h, c)) return true;
     }
     return false;
 }
@@ -586,32 +687,18 @@ function sessionCookie(value, maxAge) {
 
 /* ------------------------------ 5. 订阅 token ------------------------------ */
 
-function newSubToken(env, host, ua) {
-    // 严格规则：md5(md5(ADMIN + host + ua) + String(Date.now()))
-    return deriveSubToken(env, host, ua, Date.now());
-}
-
-/** 按规则在指定毫秒时间戳上计算 token（可复算，不使用随机数）。 */
-function deriveSubToken(env, host, ua, ts) {
-    return md5(md5(String(env.ADMIN) + host + ua) + String(ts));
-}
-
 /**
- * 生成"保证与上一条记录不同"的 token，并返回 { token, ts }。
- * 同一毫秒内连续重置会算出相同的 time-based 值，故时间戳取 max(now, 旧 ts + 1)，
- * 沿时间轴确定性递推（不引入随机数，保持 md5(派生键 + 时间戳) 的可复算性）；
- * 若仍有碰撞（理论上的 md5 碰撞），继续递推，最多再尝试 5 次。
+ * 生成与上一条记录不同的新订阅 token：128 位 CSPRNG 随机数（32 位小写 hex，格式与旧版一致）。
+ * 旧版 md5(md5(ADMIN + host + ua) + 时间戳) 可由公开的订阅链接离线反推 ADMIN（进而伪造会话），
+ * 因此改为与 ADMIN 完全无关的随机值；KV 里已有的旧 token 继续有效，直到下次重置。
+ * @param {{token?: string}|null} previous 上一条记录
+ * @returns {{token: string, ts: number}}
  */
-function uniqueSubToken(env, host, ua, previous) {
-    const prevTs = previous && Number.isFinite(previous.ts) && previous.ts > 0 ? previous.ts : 0;
+function uniqueSubToken(previous) {
     const prevToken = previous && typeof previous.token === "string" ? previous.token : "";
-    let ts = Math.max(Date.now(), prevTs + 1);
-    let token = deriveSubToken(env, host, ua, ts);
-    for (let i = 0; i < 5 && prevToken && token === prevToken; i++) {
-        ts += 1;
-        token = deriveSubToken(env, host, ua, ts);
-    }
-    return { token, ts };
+    let token = randomHex(16);
+    while (token === prevToken) token = randomHex(16);
+    return { token, ts: Date.now() };
 }
 
 /**
@@ -635,7 +722,7 @@ async function readSubTokenRecord(env) {
 async function ensureSubToken(env, host, ua) {
     const previous = await readSubTokenRecord(env);
     if (previous.token) return previous.token;
-    const next = uniqueSubToken(env, host, ua, previous);
+    const next = uniqueSubToken(previous);
     await kvPutJson(env, KV_SUB_TOKEN, next);
     return next.token;
 }
@@ -1930,6 +2017,8 @@ async function fetchRemoteEndpoints(env, ua = "") {
             method: "GET",
             headers,
             signal: controller.signal,
+            // 边缘缓存 5 分钟：/sub 与公开的 /stats 不再每次都回源 GitHub（也避免 /stats 被刷时放大出站请求）
+            cf: { cacheEverything: true, cacheTtl: 300 },
         });
         if (!res || !res.ok) return null;
         const data = await res.json();
@@ -3115,6 +3204,10 @@ const VPNGATE_API_URL = "https://www.vpngate.net/api/iphone/";
 const VPNGATE_MAX_NODES = 24;
 /** 拉取 VPN Gate API 的超时（毫秒）；超时后保留流式读取中已完整收到的 CSV 行。 */
 const VPNGATE_TIMEOUT_MS = 6000;
+/** 上游 CSV 的边缘缓存时长（秒）。 */
+const VPNGATE_EDGE_CACHE_TTL = 300;
+/** 库存最小覆写间隔（毫秒）：保护 KV 每日写额度。 */
+const VPNGATE_KV_WRITE_INTERVAL_MS = 10 * 60 * 1000;
 /** 落地节点块 dialer-proxy 固定指向的分组（WARP 载体，组名带 emoji）。 */
 const VPNGATE_DIALER_PROXY = "🚀 节点选择";
 /** 落地节点命名的类别后缀：家宽（普通节点，排序靠前）与机房（public-vpn 前缀的节点）。 */
@@ -3750,6 +3843,8 @@ async function fetchVpnGateCsv() {
             method: "GET",
             headers: { "User-Agent": VPNGATE_USER_AGENT },
             signal: controller.signal,
+            // 边缘缓存：同一机房内 5 分钟内的订阅共用一份上游列表，省掉最长 6 秒的上游等待
+            cf: { cacheEverything: true, cacheTtl: VPNGATE_EDGE_CACHE_TTL },
         });
         if (!res || !res.ok) return "";
         // 无流式能力的环境（无 body / getReader）回退到一次性读取
@@ -3979,11 +4074,16 @@ async function loadVPNGatePool(env) {
         return stock;
     }
 
-    // 3) 上游成功：先把最新版原样写入库存（不设 TTL、不写合并结果），再合并下发
-    try {
-        await kvPutJson(env, KV_VPNGATE, { at: Date.now(), nodes: fresh });
-    } catch {
-        // kvPutJson 本身已吞错；这里再兜一层，写失败不影响本次仍然下发合并结果
+    // 3) 上游成功：把最新版原样写入库存（不设 TTL、不写合并结果），再合并下发。
+    //    节流：库存非空且距上次写入不足 VPNGATE_KV_WRITE_INTERVAL_MS 时跳过写入——
+    //    KV 免费额度每天仅 1000 次写（同一键还限 1 次/秒），逐次覆写会被客户端频繁更新耗尽。
+    const lastAt = cached && Number.isFinite(cached.at) ? cached.at : 0;
+    if (!stock.length || Date.now() - lastAt >= VPNGATE_KV_WRITE_INTERVAL_MS) {
+        try {
+            await kvPutJson(env, KV_VPNGATE, { at: Date.now(), nodes: fresh });
+        } catch {
+            // kvPutJson 本身已吞错；这里再兜一层，写失败不影响本次仍然下发合并结果
+        }
     }
     let merged;
     try {
@@ -4018,27 +4118,80 @@ const MIME = {
     map: "application/json; charset=utf-8",
 };
 
+/** 管理页资源文件名白名单：只允许常规字符、不允许点开头的段（.dev.vars / .git 等）。 */
+const ADMIN_ASSET_RE = /^(?:[A-Za-z0-9_-][A-Za-z0-9._-]*\/)*[A-Za-z0-9_-][A-Za-z0-9._-]*$/;
+const ASSET_ORIGIN = "https://assets.local";
+const ASSET_MAX_REDIRECTS = 2;
+
+/** 请求 ASSETS 绑定并跟随站内重定向（Pages 会把 /x.html 308 到 /x）。 */
+async function assetFetchFollow(assets, path) {
+    let url = new URL(path, ASSET_ORIGIN);
+    for (let i = 0; i <= ASSET_MAX_REDIRECTS; i++) {
+        const res = await assets.fetch(new Request(url.href, { method: "GET" }));
+        const location = res.status >= 300 && res.status < 400 ? res.headers.get("location") : "";
+        if (!location) return res;
+        url = new URL(location, url);
+        if (url.origin !== ASSET_ORIGIN) return res;   // 不跟随站外重定向
+    }
+    return null;
+}
+
+/**
+ * 从部署包自带的静态资源读取管理页文件（优先于远程 raw）。
+ *   - Workers：wrangler.toml 的 [assets] directory = "./admin"，资源位于根路径 /<file>；
+ *   - Pages：输出目录是仓库根，资源位于 /admin/<file>。
+ * 两种路径依次尝试；未绑定 ASSETS（如控制台粘贴部署）或都未命中时返回 null。
+ * @param {object} env Worker 环境
+ * @param {string} file 已通过 ADMIN_ASSET_RE 校验的相对文件名
+ * @returns {Promise<Response|null>}
+ */
+async function fetchBundledAsset(env, file) {
+    const assets = env && env.ASSETS;
+    if (!assets || typeof assets.fetch !== "function") return null;
+    for (const path of [`/admin/${file}`, `/${file}`]) {
+        try {
+            const res = await assetFetchFollow(assets, path);
+            if (res && res.ok) return res;
+        } catch { /* 尝试下一个路径 */ }
+    }
+    return null;
+}
+
+/**
+ * 取管理页 / 登录页资源正文：部署包自带（ASSETS）优先，缺失时回退 ADMIN_RAW_BASE 远程。
+ * 自带优先的理由：面板脚本在管理员会话下运行，能读取 /api/keys 私钥与链式代理密码；
+ * 运行时从第三方仓库拉脚本等于把这些凭据交给仓库的推送者，且前后端版本可能不一致。
+ * @param {object} env Worker 环境
+ * @param {string} file 相对文件名（如 index.html / app.js / login.html）
+ * @returns {Promise<{res: Response|null, error: string, status: number}>}
+ */
+async function loadAdminAsset(env, file) {
+    const bundled = await fetchBundledAsset(env, file);
+    if (bundled) return { res: bundled, error: "", status: 200 };
+    try {
+        const upstream = await fetch(`${rawBase(env)}/${file}`, { cf: { cacheEverything: true, cacheTtl: 300 } });
+        if (upstream.ok) return { res: upstream, error: "", status: 200 };
+        return { res: null, error: `上游返回 ${upstream.status}`, status: upstream.status };
+    } catch (e) {
+        return { res: null, error: `上游请求失败：${errText(e)}`, status: 502 };
+    }
+}
+
 async function serveAdminAsset(env, url) {
-    const base = rawBase(env);
     let file = url.pathname.slice("/admin/".length);
     if (file === "" || file.endsWith("/")) file += "index.html";
-    if (file.includes("..")) return text("路径非法", 403);
+    const ext = file.includes(".") ? file.split(".").pop().toLowerCase() : "";
+    if (!ADMIN_ASSET_RE.test(file) || !MIME[ext]) return text("Not Found", 404);
 
-    let upstream;
-    try {
-        upstream = await fetch(`${base}/${file}`, { cf: { cacheEverything: true, cacheTtl: 300 } });
-    } catch (e) {
-        return text(`上游请求失败：${errText(e)}`, 502);
-    }
-    if (!upstream.ok) return text(`上游返回 ${upstream.status}`, upstream.status);
+    const { res, error, status } = await loadAdminAsset(env, file);
+    if (!res) return text(error, status);
 
-    const ext = file.split(".").pop().toLowerCase();
-    // 构造全新响应头：天然丢掉 raw 的 CSP / X-Content-Type-Options / X-Frame-Options /
-    // Content-Encoding / Content-Length，也不需要 ACAO（同源使用）。
-    const headers = new Headers();
-    headers.set("content-type", MIME[ext] || "application/octet-stream");
-    headers.set("cache-control", "public, max-age=300, must-revalidate");
-    return new Response(upstream.body, { status: 200, headers });
+    // 构造全新响应头：天然丢掉上游的 CSP / Content-Encoding / Content-Length 等，也不需要 ACAO（同源使用）。
+    // 资源只对已登录用户可见，缓存限定在浏览器（private）。
+    const headers = new Headers(SECURITY_HEADERS);
+    headers.set("content-type", MIME[ext]);
+    headers.set("cache-control", "private, max-age=300, must-revalidate");
+    return new Response(res.body, { status: 200, headers });
 }
 
 /* ============================================================================
@@ -4583,7 +4736,7 @@ function clearLoginFailures() {
  * POST /api/login：校验管理员密码，成功则下发会话 Cookie。
  * 防爆破计数全部走 isolate 级内存（第 11.1 节），此函数内不访问 env.KV。
  * @param {Request} request 原始请求
- * @param {object} env 环境绑定（仅用于 authKey 派生）
+ * @param {object} env 环境绑定（ADMIN 比对与会话令牌签发）
  * @param {string} host 请求主机名
  * @param {string} ua User-Agent
  * @returns {Promise<Response>}
@@ -4602,9 +4755,7 @@ async function handleLogin(request, env, host, ua) {
     try { payload = await request.json(); } catch { payload = {}; }
     const password = payload && typeof payload.password === "string" ? payload.password : "";
 
-    const expect = authKey(env, host, ua);
-    const candidate = md5(password + host + ua);
-    if (!password || !safeEqual(candidate, expect)) {
+    if (!password || !(await digestEqual(password, env.ADMIN))) {
         // await request.json() 期间同 IP 的并发请求可能已经改过计数，这里重新取一次并判限。
         // 下面整段（取计数 → 判限 → 递增写回）没有任何 await，JS 单线程下不会被别的请求穿插。
         if (readLoginFailures(ip) >= LOGIN_FAIL_LIMIT) {
@@ -4615,9 +4766,11 @@ async function handleLogin(request, env, host, ua) {
     }
 
     LOGIN_FAIL_STORE.delete(ip);
+    const sessionToken = await issueSessionToken(env, host);
+    if (!sessionToken) return json({ ok: false, error: "会话签发失败（KV 不可写），请稍后重试" }, 500);
     const headers = new Headers(JSON_HEADERS);
-    headers.set("set-cookie", sessionCookie(expect, COOKIE_MAX_AGE));
-    return new Response(JSON.stringify({ ok: true, key: expect }), { status: 200, headers });
+    headers.set("set-cookie", sessionCookie(sessionToken, COOKIE_MAX_AGE));
+    return new Response(JSON.stringify({ ok: true, key: sessionToken }), { status: 200, headers });
 }
 
 function handleLogout() {
@@ -4627,9 +4780,11 @@ function handleLogout() {
 }
 
 async function handleStatus(env, url, host, ua) {
-    const token = await ensureSubToken(env, host, ua);
-    const wg = await kvJson(env, KV_WG);
-    const masque = await kvJson(env, KV_MASQUE);
+    const [token, wg, masque] = await Promise.all([
+        ensureSubToken(env, host, ua),
+        kvJson(env, KV_WG),
+        kvJson(env, KV_MASQUE),
+    ]);
     const masked = maskToken(token);
     return json({
         ok: true,
@@ -4654,15 +4809,16 @@ async function handleSubTokenReset(env, url, host, ua) {
     // readSubTokenRecord 直读 KV（token 不在内存缓存白名单），这里的 kvPutJson 也不需要
     // 失效任何缓存：别的 isolate 下一次 /sub 直读 KV 就会拿到新 token，旧 token 立刻失效。
     const previous = await readSubTokenRecord(env);
-    const next = uniqueSubToken(env, host, ua, previous);
-    await kvPutJson(env, KV_SUB_TOKEN, next);
+    const next = uniqueSubToken(previous);
+    if (!(await kvPutJson(env, KV_SUB_TOKEN, next))) {
+        return json({ ok: false, error: "写入 KV 失败，订阅 token 未变更" }, 500);
+    }
     const token = next.token;
     return json({ ok: true, token, subUrl: `${url.origin}/sub?token=${token}` });
 }
 
 async function handleKeys(env) {
-    const wg = await kvJson(env, KV_WG);
-    const masque = await kvJson(env, KV_MASQUE);
+    const [wg, masque] = await Promise.all([kvJson(env, KV_WG), kvJson(env, KV_MASQUE)]);
     return json({ ok: true, wg: wg || null, masque: masque || null });
 }
 
@@ -4713,8 +4869,7 @@ async function handleSub(env, url, ua, includeIpv6 = false) {
     const stored = await readSubToken(env);
     if (!stored || !safeEqual(token, stored)) return subNotFound();
 
-    const wg = await kvJson(env, KV_WG);
-    const masque = await kvJson(env, KV_MASQUE);
+    const [wg, masque] = await Promise.all([kvJson(env, KV_WG), kvJson(env, KV_MASQUE)]);
     if (!wg || !masque) return subNotFound();
 
     // UA 分流：小火箭返回 wg:// / masque:// 链接的 Base64 列表；其余一律 mihomo YAML
@@ -7417,22 +7572,22 @@ export default {
                 if (method !== "GET" && method !== "HEAD") return text("请用 GET", 405);
                 // 已持有有效会话（Cookie / X-Auth-Key / Bearer 任一）时直接进面板，不再重复输入密码。
                 // 未配置 ADMIN（或 env 缺失）时没人能通过鉴权，照常展示登录页。
-                if (env && env.ADMIN && requireAuth(request, env, host, ua)) {
+                if (env && env.ADMIN && await requireAuth(request, env, host)) {
                     return new Response(null, { status: 302, headers: LOGIN_REDIRECT_HEADERS });
                 }
-                const base = rawBase(env);
                 // 登录页本身一律 no-store（与内置回退页一致）：该 URL 的响应取决于请求方的会话状态，
                 // 一旦被浏览器缓存，60 秒内会绕过上面的 Cookie 校验，又看到登录页。
+                // 来源：部署包自带（ASSETS）优先 → ADMIN_RAW_BASE 远程 → 内置精简页。
                 try {
-                    const r = await fetch(`${base}/login.html`, { cf: { cacheEverything: true, cacheTtl: 300 } });
-                    if (r.ok) {
-                        const body = await r.text();
+                    const { res } = await loadAdminAsset(env, "login.html");
+                    if (res) {
+                        const body = await res.text();
                         return new Response(method === "HEAD" ? null : body, {
                             status: 200,
                             headers: HTML_HEADERS,
                         });
                     }
-                } catch { /* 上游不可达 -> 用内置页 */ }
+                } catch { /* 资源不可达 -> 用内置页 */ }
                 const fallback = fallbackLoginHtml();
                 return new Response(method === "HEAD" ? null : fallback, { status: 200, headers: HTML_HEADERS });
             }
@@ -7440,7 +7595,7 @@ export default {
             /* ---- /admin：先鉴权，再重定向到 /admin/ ---- */
             if (pathname === "/admin" || pathname.startsWith("/admin/")) {
                 if (!env || !env.ADMIN) return text("未配置 ADMIN", 503);
-                if (!requireAuth(request, env, host, ua)) {
+                if (!(await requireAuth(request, env, host))) {
                     const accept = request.headers.get("accept") || "";
                     if (accept.includes("text/html")) {
                         return new Response(null, { status: 302, headers: { location: "/" } });
@@ -7462,7 +7617,7 @@ export default {
                     return await handleLogin(request, env, host, ua);
                 }
 
-                if (!requireAuth(request, env, host, ua)) {
+                if (!(await requireAuth(request, env, host))) {
                     return json({ ok: false, error: "未授权" }, 401);
                 }
 

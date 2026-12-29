@@ -65,7 +65,7 @@
 ### 1. 打开并登录
 
 访问你的 Worker 地址（`https://<你的域名>/`），输入 `ADMIN` 的密码 → 点「登录并进入面板」。
-登录态是 30 天有效的 Cookie；同一 IP 连续输错 5 次会被锁 10 分钟。
+登录态是 30 天有效的 Cookie（服务端签名并强制过期，浏览器升级不会掉登录，修改 `ADMIN` 后全部失效）；同一 IP 连续输错 5 次会被锁 10 分钟。
 登录页实时请求公开接口 `/stats`（免鉴权、不读 KV），管理面板实时请求同义别名
 `/api/stats`（同路由、免鉴权）；读取失败时保留页面内置默认值。
 
@@ -133,8 +133,9 @@
 
 - **提示「注册服务暂时不可用，请稍后重试」**：上游注册服务偶发不可用或被限流（`error code: 1015`），
   等一会儿再点一次即可；面板里会显示本次已尝试的次数，方便判断是否真的发出过请求。
-- **只能看到登录框、样式全没了**：管理面板的页面/样式/脚本是从 `ADMIN_RAW_BASE` 反代下来的，
-  raw 拉不到时就只剩内置的精简登录页（依然能登录，接口可用 curl 调）。确认仓库是公开的，
+- **只能看到登录框、样式全没了**：管理面板优先使用部署包自带的 `admin/` 静态资源（Workers 的 `[assets]` /
+  Pages 自动提供的 `ASSETS`）；只有控制台粘贴 `_worker.js` 这类没有静态资源的部署才会回退到 `ADMIN_RAW_BASE` 反代，
+  raw 拉不到时就只剩内置的精简登录页（依然能登录，接口可用 curl 调）。推荐改用一键部署 / `wrangler deploy` / Pages 上传，
   或把 `ADMIN_RAW_BASE` 改成你自己的仓库地址。
 - **登录一直 401 / 429**：401 是密码错，429 是失败太多被限流 10 分钟。
 - **订阅返回 404**：`token` 不对（或刚被重置过），回面板重新复制链接。
@@ -160,7 +161,7 @@
 ```
 _worker.js         后端唯一入口（Worker 与 Pages 高级模式共用），含 mihomo 订阅模板
 wrangler.toml      Workers 部署配置（KV 绑定 + 默认环境变量）
-admin/login.html   登录页（反代自 ADMIN_RAW_BASE，拉不到时回退内置精简版）
+admin/login.html   登录页（部署包 ASSETS 优先，其次反代 ADMIN_RAW_BASE，都拿不到时回退内置精简版）
 admin/index.html   管理面板
 admin/app.css      面板与登录页共用样式
 admin/app.js       面板逻辑（原生 JS）
@@ -203,7 +204,7 @@ WARP 系合计 **102 个节点**。缺省端口：AmneziaWG `2408`、MASQUE `443
 
 端点也可以在线更新：**每次生成订阅**（YAML 与小火箭两条分支都会）实时 `fetch` 一次上游 `ips.json`
 （`${ADMIN_RAW_BASE}/ips.json`，默认 `https://raw.githubusercontent.com/CMToolbox/Warp.yaml/refs/heads/main/admin/ips.json`，
-透传访问者请求的 `User-Agent`（请求未带 UA 时不主动设置），**3 秒超时**）。该文件与 `_worker.js` 内置的 `CFG.endpoints` 同结构：
+透传访问者请求的 `User-Agent`（请求未带 UA 时不主动设置），**3 秒超时**，Cloudflare 边缘缓存 5 分钟）。该文件与 `_worker.js` 内置的 `CFG.endpoints` 同结构：
 `{"AmneziaWG":{"ips":[...],"ipv6s":[...],"ports":[...]},"MASQUE":{"ips":[...],"ipv6s":[...],"ports":[...]},"MASQUE_H2":{"ips":[...],"ipv6s":[...],"ports":[...]}}`。
 合法协议的配置块按 key 覆盖内置同名项（改 `MASQUE_H2` 只影响 H2，`MASQUE` 继续作为共享兜底与 H3 缺省），
 可选 `ipv6s` 字段为非空数组时一并保留（端口复用该块的 `ports`；远程块省略 `ipv6s` 时该协议不追加 IPv6 补充节点），
@@ -329,7 +330,7 @@ YAML 订阅在生成时同步取一份 VPN Gate 的公共中继列表，渲染�
   `udp: true`、以及固定指向「🚀 节点选择」的 `dialer-proxy`。字符串值一律双引号转义，PEM 的换行保留为 `\n`。
 - **库存 + 最新版（每次订阅都拉上游）**：KV `vpngate:pool:v2` 存 `{at, nodes}` 作为**库存**（`nodes` 是某次上游
   结果的原样快照，最多 24 个，**不设过期时间**）。每次 YAML `/sub` 都直读库存（该键不进 KV 内存缓存）并**实时请求
-  上游**：上游成功（解析出 ≥1 个有效节点）→ **先把最新版原样覆写进 KV**（写的是最新版而不是合并结果，避免 KV 越写越大），
+  上游**：上游成功（解析出 ≥1 个有效节点）→ **把最新版原样覆写进 KV**（至多每 10 分钟 1 次；写的是最新版而不是合并结果，避免 KV 越写越大），
   再把「覆盖前库存 + 本次最新版」按 `host|port` 去重合并下发（库存在前、新端点追加在后；同端点用最新版数据替换原位置；
   合并后统一按「展示前缀（国旗 + 空格 + 中文名）+ 类别」重新从 1 编号，所以两边都叫 `🇯🇵 日本-住宅-1` 也不会重名）；上游失败（拉取异常 / 非 2xx /
   只有表头 / 0 个有效节点）→ **不覆盖也不清空 KV**，本次只下发库存。旧 key `vpngate:pool:v1` 不再读取；
@@ -337,8 +338,9 @@ YAML 订阅在生成时同步取一份 VPN Gate 的公共中继列表，渲染�
   v2 键早期写入的旧版纯代码命名库存读入时会自动迁移成当前展示名（上游失败只回退库存时同样显示 `🇯🇵 日本-住宅-1`，KV 里的旧数据本身不覆写）。
 - **降级**：拉取 / 解析 / KV 读写任何一步失败都不会让订阅失败——响应仍是 200 的正常 YAML；上游失败时用库存兜底，
   库存也没有（首次部署且上游不可达）时落地分组里只剩 `🚀 节点选择`。
-- **KV 额度**：因为每次 YAML 订阅都要读真实库存并可能覆写，`vpngate:pool:v2` 每请求 1 次 get、上游成功时再 1 次 put
-  （这是「上游失败仍有库存」的代价；WARP 凭证仍走 KV 内存缓存，订阅 token 每次直读 KV）。
+- **KV 额度**：每次 YAML 订阅读 1 次 `vpngate:pool:v2`；覆写**节流为至多每 10 分钟 1 次**（库存为空时立即写），
+  上游 CSV 本身也在 Cloudflare 边缘缓存 5 分钟，因此客户端频繁刷新不会耗尽 KV 每日 1000 次的免费写额度
+  （WARP 凭证与会话密钥走 KV 内存缓存，订阅 token 每次直读 KV）。
 - **拉取日志**：每次 YAML `/sub` 拉取落地节点，Worker 会在返回前打**一条** `[vpngate] ` 前缀的 JSON 日志，方便排查
   「KV 里读到了多少、上游拉下来多少、去重后剩多少、各国住宅/机房各几个」：
 
@@ -430,7 +432,7 @@ YAML 订阅在生成时同步取一份 VPN Gate 的公共中继列表，渲染�
 
 | 方法 | 路径 | 鉴权 | 作用 |
 | --- | --- | --- | --- |
-| GET | `/` | 否 | 登录页（反代 raw，失败回退内置页）；已持有有效会话时 302 → `/admin/` |
+| GET | `/` | 否 | 登录页（ASSETS 优先，其次反代 raw，失败回退内置页）；已持有有效会话时 302 → `/admin/` |
 | POST | `/api/login` | 否 | `{"password":"..."}`，成功下发 Cookie 并返回 `key` |
 | POST | `/api/logout` | 是 | 清除 Cookie |
 | GET | `/api/status` | 是 | 面板状态（缺订阅 token 时自动创建，幂等） |
@@ -446,14 +448,17 @@ YAML 订阅在生成时同步取一份 VPN Gate 的公共中继列表，渲染�
 | GET | `/sub?token=...` | token | 订阅配置；token 缺失/错误一律 404，不返回任何提示。按请求 UA 分流：UA 小写包含 `shadowrocket` 返回小火箭订阅（`wg://` / `masque://` 链接的 Base64 列表，`text/plain`），其余 UA 返回 mihomo YAML；来源 IP 为 IPv6（优先 `CF-Connecting-IP`，缺失回退 `X-Forwarded-For` 首项 / `X-Real-IP` 判定）时追加各协议 `ipv6s` 补充节点，否则保持原 IPv4 输出不变 |
 | GET | `/stats` | 否 | 公开统计（免鉴权、不读 KV）：实时拉取 `ips.json`（透传访问者请求的 `User-Agent`，请求未带 UA 时不主动设置）后返回 JSON，示例 `{"ok":true,"AmneziaWG":60,"MASQUE_H2":14,"MASQUE_H3":28,"total":102}` —— `AmneziaWG` / `MASQUE_H2` / `MASQUE_H3` 为各协议节点数（字段名即协议原名），`total` 为合计（`application/json; charset=utf-8`、`Cache-Control: no-store`）；`/api/stats` 为同义别名，只接受 GET / HEAD（HEAD 同头无正文），其它方法 405 |
 | GET | `/admin` | 是 | 301 → `/admin/` |
-| GET | `/admin/*` | 是 | 反代 `ADMIN_RAW_BASE` 的静态资源（缓存 300s） |
+| GET | `/admin/*` | 是 | 管理页静态资源：部署包 `ASSETS` 优先，未绑定时反代 `ADMIN_RAW_BASE`；只放行白名单扩展名，浏览器私有缓存 300s |
 
 除 `/api/keys` 外，任何响应体都不会出现 `privateKey` 或设备 `token`，`deviceId` 一律脱敏成「前 8 位 + `...`」。
 
 ### 鉴权与订阅 token
 
-- 会话标记 `AUTH_KEY = md5(ADMIN + hostname + User-Agent)`，登录时比较 `md5(输入密码 + hostname + UA)`，
-  用**常数时间比较**（逐字符异或累加，不提前返回）。
+- 登录时用常数时间比较「输入密码」与 `ADMIN` 的 SHA-256 摘要；通过后签发会话令牌
+  `s1.<过期时间戳秒>.<base64url(HMAC-SHA256)>`：
+  - 签名密钥 = KV `auth:session:v1` 里首次登录时随机生成的 32 字节密钥 + `ADMIN`，签名原文绑定 hostname 与过期时间；
+  - 服务端强制 30 天过期；不再绑定 User-Agent（浏览器升级不掉登录）；
+  - 令牌不含任何可离线爆破密码的信息；修改 `ADMIN` 或删除 `auth:session:v1` 即可让全部已登录会话失效。
 - 会话可从三处任取其一：`Cookie: warp_auth`（`HttpOnly; Secure; SameSite=Strict; Max-Age=2592000`）、
   `X-Auth-Key` 头、`Authorization: Bearer <key>`。后两者是给脚本 / curl 用的。
 - 防爆破：同一 `CF-Connecting-IP` 连续失败 5 次后，接下来 10 分钟内一律 429（窗口滑动，每次失败重新计时）。
@@ -463,11 +468,16 @@ YAML 订阅在生成时同步取一份 VPN Gate 的公共中继列表，渲染�
 - `/` 与 `/index.html`（登录页）在已持有有效会话时直接 `302` 到 `/admin/`，不再重复要求输入密码；
   该跳转与登录页响应均为 `Cache-Control: no-store`，不会被浏览器 / CDN 缓存后误发给未登录用户。
 
+- 登录页与管理页响应都带 `X-Frame-Options: DENY`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`。
+
 订阅 token 与管理员会话**解耦**：
 
 ```
-token = md5(md5(ADMIN + host + UA) + String(Date.now()))   // 32 位小写 hex
+token = crypto.getRandomValues(16 字节) → 32 位小写 hex
 ```
+
+旧版本的 `md5(md5(ADMIN + host + UA) + 时间戳)` 可以从公开的订阅链接离线反推 `ADMIN`，现已改为与密码无关的随机数；
+KV 里已有的旧 token 继续有效，建议升级后在面板重置一次订阅链接。
 
 所以 `/sub?token=...` 不需要 Cookie，可以喂给任意客户端；重置后旧链接立即 404。
 `auth:subToken` 不走 KV 内存缓存：`/api/status`、`/api/subtoken`、`/sub` 每次都直读 KV，
@@ -481,8 +491,9 @@ Cloudflare 最终一致机制决定，通常很快）。
 | `warp:wg:v1` | JSON | AmneziaWG 设备凭证（含私钥） |
 | `warp:masque:v1` | JSON | MASQUE 设备凭证（含私钥） |
 | `auth:subToken` | `{token, ts}` | 订阅 token；每次直读 KV，不进内存缓存（`/api/status`、`/api/subtoken`、`/sub` 各 1 次 get），重置后旧 token 立即失效，不受 300s isolate 缓存影响 |
+| `auth:session:v1` | `{secret, ts}` | 会话令牌签名密钥（首次登录时随机生成，走 KV 内存缓存）；删除它等于「踢出全部会话」 |
 | `auth:fail:<IP>`（已废弃） | — | 旧版本的登录失败计数键，现已不再读 / 写 / 删；计数改为 isolate 级纯内存（按 IP、10 分钟滑动窗口、容量上限 4096 条） |
-| `vpngate:pool:v2` | `{at, nodes}` | VPN Gate 落地节点库存（`nodes` ≤24 个，不设过期）：每次 YAML `/sub` 先读它；上游成功则先原样覆写为最新版，再与覆盖前库存合并下发（响应最多 48 个）；上游失败保留原值，只用库存兜底 |
+| `vpngate:pool:v2` | `{at, nodes}` | VPN Gate 落地节点库存（`nodes` ≤24 个，不设过期）：每次 YAML `/sub` 先读它；上游成功则原样覆写为最新版（至多每 10 分钟 1 次），再与覆盖前库存合并下发（响应最多 48 个）；上游失败保留原值，只用库存兜底 |
 | `chain:nodes:v1` | JSON 数组 | 链式落地节点列表（`{id, name, protocol, host, port, username, password, source, createdAt}`）；每次读取直连 KV，不进 300s 内存缓存，写入后立即生效；包含代理凭据（含密码）：管理接口仅返回给已鉴权的管理员，但订阅 YAML（`/sub?token=...`）会把用户名 / 密码写入链式节点以便客户端连接，因此持有订阅 token 等同于可获取这些凭据 |
 
 ### 注册链路
@@ -504,8 +515,8 @@ Cloudflare 最终一致机制决定，通常很快）。
 1. **注册依赖上游注册服务的可用性**。上游偶发不可用或被 Cloudflare 限流（`error code: 1015`）；
    代码会在多个入口间随机切换并在入口内降级版本，但仍需要接受偶发失败并重试。
 2. **私钥保存在 KV 里**。`GET /api/keys` 会明文返回私钥，仅限管理员自用导出；请确保 `ADMIN` 足够强，并只在可信网络下调用。
-3. **管理页静态资源依赖 `ADMIN_RAW_BASE`**。仓库未公开或 raw 不可达时，只有内置的精简登录页可用，完整面板加载不出来
-   （登录仍可用，接口可用 curl 调）。
+3. **控制台粘贴部署时管理页静态资源依赖 `ADMIN_RAW_BASE`**。一键部署 / `wrangler deploy` / Pages 上传都会自带 `admin/`
+   静态资源，不受影响；只有没有 `ASSETS` 绑定时才会在运行时从 raw 拉取，此时面板脚本来自远程仓库（建议指向你自己的仓库）。
 4. **订阅 token 没有过期时间**，只随「重置链接」变化；泄露后请立即重置。
 5. **VPN Gate 落地节点是公共中继，不保证可用**。中继由志愿者提供、列表几小时换一批，节点可能随时下线、
    限速、端口不可达或握手被拒（`AUTH_FAILED`）。拉不到列表时改用 KV 里的旧库存兜底（最多 24 个），订阅照常可用；

@@ -16,7 +16,8 @@
 #   B. Cloudflare Pages（高级模式，不需要本文件的 main 字段）
 #        把仓库根目录直接作为输出目录上传，Pages 会自动把根目录的 _worker.js
 #        当成高级模式入口；KV / 环境变量在 Pages 项目设置里绑定。
-#        此时请删掉下面的 main 字段，否则 wrangler 会按 Worker 打包。
+#        此时请删掉下面的 main 字段与 [assets] 段，否则 wrangler 会按 Worker 打包。
+#        Pages 会自动提供 ASSETS 绑定，管理页直接用上传包里的 admin/ 目录。
 #
 # 命令行部署前必须完成两件事：
 #   1) 创建 KV 命名空间并替换下面 id 的值：
@@ -36,6 +37,21 @@ keep_vars = true
 
 # 注册链路只用 fetch 直连注册入口，无需任何额外的兼容性开关
 compatibility_flags = []
+
+# ---------------------------------------------------------------------------
+# 管理面板静态资源随 Worker 一起部署（ASSETS 绑定），不再在运行时从 GitHub raw 拉取：
+#   - 面板脚本在管理员会话下运行、能读到私钥与代理密码，必须来自你自己部署的这份代码；
+#   - 前后端版本始终一致，GitHub 不可达时面板也能正常打开。
+# run_worker_first = true：所有请求先进 Worker 做鉴权，静态文件绝不绕过登录直接下发。
+# html_handling / not_found_handling = "none"：由 Worker 自己决定路径与 404，避免自动跳转。
+# 未声明 ASSETS（如控制台粘贴部署）时，代码自动回退到 ADMIN_RAW_BASE 远程拉取。
+# ---------------------------------------------------------------------------
+[assets]
+directory = "./admin"
+binding = "ASSETS"
+run_worker_first = true
+html_handling = "none"
+not_found_handling = "none"
 
 # ---------------------------------------------------------------------------
 # KV 绑定：变量名固定为 KV，代码里统一读 env.KV，不要改成别的名字。
