@@ -261,6 +261,9 @@ AmneziaWG 额外含一个不带端口的 `engage.cloudflareclient.com` 条目（
 - `/sub` 会按来源 IP 判断：优先 `CF-Connecting-IP`，缺失时回退 `X-Forwarded-For` 首项 / `X-Real-IP`；
   仅当来源是合法 IPv6 字面量时，在**该协议 IPv4 节点之后**追加 `ipv6s × ports` 的补充节点，
   YAML 与 Shadowrocket 小火箭两条分支一致。
+- **订阅链接可强制 IPv6 模式**：`/sub?token=...&ipv6=1` 始终混合下发 IPv4 + IPv6 节点，`&ipv6=0` 只下发 IPv4，
+  缺省为自动（按来源 IP 判断）。双栈网络的客户端多半用 IPv4 拉订阅，自动模式下会漏掉 IPv6 节点；
+  管理面板「订阅分发」里的「IPv6 节点：自动 / IPv4 + IPv6 / 仅 IPv4」开关就是在链接上加这个参数。
 - 来源是 IPv4、请求头缺失或非法时完全不读取 `ipv6s` 字段，输出与以前逐字节一致（不含 `2606:` 端点）。
 - 命名：IPv6 节点名带 ` v6`、地址组号按 `ipv6s` 单独从 01 计（IPv4 在前、IPv6 在后）：内置配置下 IPv6 请求会多出
   `🛡️ WG v6 01·2408` 这类带 ` v6` 的节点（排在同协议 IPv4 节点之后），共追加 50 个节点；

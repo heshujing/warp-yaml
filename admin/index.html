@@ -129,6 +129,8 @@
             </header>
 
             <!-- 概览：四张状态卡片置顶 -->
+            <details class="fold fold-overview" data-collapse-key="overview" open>
+                <summary class="fold-summary"><svg class="icon fold-chevron" aria-hidden="true"><use href="#i-chevron"></use></svg><span>实例概览</span><em class="fold-hint">节点规模 · 凭证 · 订阅 · 版本</em></summary>
             <section class="stats-grid" aria-label="实例概览">
                 <article class="stat" id="stat-creds-card">
                     <div class="stat-top">
@@ -192,6 +194,7 @@
                     </div>
                 </article>
             </section>
+            </details>
 
             <!-- 订阅分发：紧接概览卡片，首屏主要操作 -->
             <section class="panel panel-hero" aria-label="订阅分发">
@@ -208,7 +211,15 @@
 
                 <div class="sub-layout">
                     <div class="sub-main">
-                        <label class="url-label" for="sub-url">订阅地址</label>
+                        <div class="url-label-row">
+                            <label class="url-label" for="sub-url">订阅地址</label>
+                            <div class="seg" id="sub-ip-mode" role="radiogroup" aria-label="IPv6 节点">
+                                <span class="seg-label">IPv6 节点</span>
+                                <button class="seg-btn is-active" type="button" role="radio" aria-checked="true" data-ip-mode="auto" title="客户端用 IPv6 网络拉订阅时才加入 IPv6 节点">自动</button>
+                                <button class="seg-btn" type="button" role="radio" aria-checked="false" data-ip-mode="dual" title="始终同时下发 IPv4 与 IPv6 节点，由客户端自动选择测出最快的">IPv4 + IPv6</button>
+                                <button class="seg-btn" type="button" role="radio" aria-checked="false" data-ip-mode="v4" title="只下发 IPv4 节点">仅 IPv4</button>
+                            </div>
+                        </div>
                         <div class="url-box">
                             <input id="sub-url" type="text" readonly spellcheck="false" placeholder="正在读取订阅链接…" aria-label="订阅地址">
                             <button class="btn btn-dark" id="btn-copy-sub" type="button" disabled>
@@ -247,6 +258,8 @@
                     </div>
                 </div>
 
+                <details class="fold fold-danger" data-collapse-key="danger">
+                    <summary class="fold-summary"><svg class="icon fold-chevron" aria-hidden="true"><use href="#i-chevron"></use></svg><span>更多操作</span><em class="fold-hint">重置订阅链接</em></summary>
                 <div class="danger-zone">
                     <div class="danger-copy">
                         <strong>重置订阅链接</strong>
@@ -256,10 +269,27 @@
                         <svg class="icon" aria-hidden="true"><use href="#i-rotate"></use></svg><span>重置链接</span>
                     </button>
                 </div>
+                </details>
             </section>
 
+            <!-- 工作区：订阅分发以外的面板收进页签，一次只展示一个，大窗口下无需反复滚动 -->
+            <nav class="ws-tabs" id="ws-tabs" role="tablist" aria-label="工作区">
+                <button class="ws-tab" type="button" role="tab" data-ws-tab="snap" aria-controls="snap-panel" hidden>
+                    <svg class="icon" aria-hidden="true"><use href="#i-nodes"></use></svg><span>节点快照</span><em class="ws-tab-badge" id="ws-badge-snap"></em>
+                </button>
+                <button class="ws-tab" type="button" role="tab" data-ws-tab="chain" aria-controls="chain-panel" hidden>
+                    <svg class="icon" aria-hidden="true"><use href="#i-zap"></use></svg><span>链式管理</span><em class="ws-tab-badge" id="ws-badge-chain"></em>
+                </button>
+                <button class="ws-tab" type="button" role="tab" data-ws-tab="cred" aria-controls="cred-panel">
+                    <svg class="icon" aria-hidden="true"><use href="#i-key"></use></svg><span>WARP 凭证</span><em class="ws-tab-badge" id="ws-badge-cred"></em>
+                </button>
+                <button class="ws-tab" type="button" role="tab" data-ws-tab="logs" aria-controls="logs-panel">
+                    <svg class="icon" aria-hidden="true"><use href="#i-terminal"></use></svg><span>运行日志</span><em class="ws-tab-badge" id="ws-badge-logs"></em>
+                </button>
+            </nav>
+
             <!-- 节点快照：由 app.js 在 /version 构建号达标后移除 hidden 并加载（低版本后端保持隐藏） -->
-            <section class="panel" aria-label="节点快照" id="snap-panel" hidden>
+            <section class="panel ws-panel" aria-label="节点快照" id="snap-panel" data-ws="snap" role="tabpanel" hidden>
                 <div class="panel-head">
                     <div class="panel-title">
                         <span class="panel-icon" aria-hidden="true"><svg class="icon"><use href="#i-nodes"></use></svg></span>
@@ -272,8 +302,10 @@
                         <button class="btn" id="btn-snap-refresh" type="button">
                             <svg class="icon" aria-hidden="true"><use href="#i-refresh"></use></svg><span>刷新记录</span>
                         </button>
-                        <button class="btn btn-primary" id="btn-snap-preview" type="button">
-                            <svg class="icon" aria-hidden="true"><use href="#i-zap"></use></svg><span>现场生成</span>
+                        <button class="btn btn-primary" id="btn-snap-preview" type="button" aria-busy="false">
+                            <svg class="icon" id="btn-snap-preview-icon" aria-hidden="true"><use href="#i-zap"></use></svg>
+                            <span class="spinner" id="btn-snap-preview-spinner" aria-hidden="true" hidden></span>
+                            <span id="btn-snap-preview-text">现场生成</span>
                         </button>
                     </div>
                 </div>
@@ -292,16 +324,21 @@
                         <span class="field-label"><span>现场生成方式</span></span>
                         <span class="select-wrap">
                             <select id="snap-preview-client">
-                                <option value="mihomo|0">mihomo · IPv4</option>
-                                <option value="mihomo|1">mihomo · IPv6</option>
-                                <option value="shadowrocket|0">小火箭 · IPv4</option>
-                                <option value="shadowrocket|1">小火箭 · IPv6</option>
+                                <option value="mihomo|0">mihomo · 仅 IPv4</option>
+                                <option value="mihomo|1">mihomo · IPv4 + IPv6</option>
+                                <option value="shadowrocket|0">小火箭 · 仅 IPv4</option>
+                                <option value="shadowrocket|1">小火箭 · IPv4 + IPv6</option>
                             </select>
                             <svg class="icon uc-chevron" aria-hidden="true"><use href="#i-chevron"></use></svg>
                         </span>
                     </label>
                 </div>
 
+                <div class="snap-body" id="snap-body">
+                    <div class="snap-loading" id="snap-loading" role="status" aria-live="polite" hidden>
+                        <span class="spinner" aria-hidden="true"></span>
+                        <span id="snap-loading-text">正在按订阅同样的逻辑生成节点…</span>
+                    </div>
                 <div class="snap-meta" id="snap-meta" hidden></div>
                 <div class="snap-counts" id="snap-counts" role="tablist" aria-label="按协议筛选" hidden></div>
 
@@ -323,12 +360,19 @@
                     <p class="empty-title">还没有拉取记录</p>
                     <p class="empty-desc">客户端更新一次订阅后这里就会出现记录；也可以点「现场生成」立即看一份。</p>
                 </div>
+                </div>
 
                 <div class="snap-foot">
-                    <p class="chain-note">
-                        <svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg>
-                        <span>后台不做测速：网段条目每次随机抽 1 个地址，端点与端口交叉展开；真正的「优选」由客户端「⚡ 自动选择」分组按延迟完成。点击地址可复制。</span>
-                    </p>
+                    <details class="fold fold-note" data-collapse-key="snap-note">
+                        <summary class="fold-summary"><svg class="icon fold-chevron" aria-hidden="true"><use href="#i-chevron"></use></svg><span>这些节点是怎么来的？</span></summary>
+                        <ul class="fold-body snap-explain">
+                            <li>节点地址来自在线 <code>ips.json</code>（拉取失败时用内置配置）；地址条目 × 端口两两组合，每个组合一个节点。</li>
+                            <li>写成网段的条目（如 <code>162.159.192.0/24</code>）每次生成时在网段内随机抽 1 个地址，所以每次拉取的地址会不同。</li>
+                            <li>节点名「<code>🛡️ WG 03·4500</code>」= 协议 + 地址组号·端口；组号相同即同一个地址。</li>
+                            <li>后台不做测速，真正的「优选」由客户端「⚡ 自动选择」分组按延迟完成。</li>
+                            <li>IPv6：订阅分发里选「IPv4 + IPv6」时始终混合下发；「自动」时只有客户端用 IPv6 网络拉订阅才加入。</li>
+                        </ul>
+                    </details>
                     <button class="btn" id="btn-snap-clear" type="button">
                         <svg class="icon" aria-hidden="true"><use href="#i-trash"></use></svg><span>清空记录</span>
                     </button>
@@ -336,7 +380,7 @@
             </section>
 
             <!-- WARP 凭证：初始化入口收在此面板底部 -->
-            <section class="panel" aria-label="WARP 凭证">
+            <section class="panel ws-panel" aria-label="WARP 凭证" id="cred-panel" data-ws="cred" role="tabpanel">
                 <div class="panel-head">
                     <div class="panel-title">
                         <span class="panel-icon" aria-hidden="true"><svg class="icon"><use href="#i-key"></use></svg></span>
@@ -369,6 +413,8 @@
                                 <span class="meta-value" data-field="ts">—</span>
                             </div>
                         </div>
+                        <details class="fold fold-keys" data-collapse-key="keys-wg">
+                            <summary class="fold-summary"><svg class="icon fold-chevron" aria-hidden="true"><use href="#i-chevron"></use></svg><span>公钥 / 私钥</span><em class="fold-hint">点击展开查看与复制</em></summary>
                         <div class="key-group">
                             <div class="key-label-row">
                                 <span class="key-label"><svg class="icon" aria-hidden="true"><use href="#i-key"></use></svg>公钥<span class="key-label-en" lang="en">Public-Key</span></span>
@@ -391,6 +437,7 @@
                             </div>
                             <code class="key-value is-empty" data-field="priv">未注册</code>
                         </div>
+                        </details>
                     </article>
 
                     <article class="cred is-empty" data-cred="masque" aria-label="MASQUE 凭证">
@@ -413,6 +460,8 @@
                                 <span class="meta-value" data-field="ts">—</span>
                             </div>
                         </div>
+                        <details class="fold fold-keys" data-collapse-key="keys-masque">
+                            <summary class="fold-summary"><svg class="icon fold-chevron" aria-hidden="true"><use href="#i-chevron"></use></svg><span>公钥 / 私钥</span><em class="fold-hint">点击展开查看与复制</em></summary>
                         <div class="key-group">
                             <div class="key-label-row">
                                 <span class="key-label"><svg class="icon" aria-hidden="true"><use href="#i-key"></use></svg>公钥<span class="key-label-en" lang="en">Public-Key</span></span>
@@ -435,6 +484,7 @@
                             </div>
                             <code class="key-value is-empty" data-field="priv">未注册</code>
                         </div>
+                        </details>
                     </article>
                 </div>
 
@@ -452,7 +502,7 @@
             </section>
 
             <!-- 链式管理：由 app.js 在 /version 构建号达标后移除 hidden 并初始化（低版本后端保持隐藏） -->
-            <section class="panel" aria-label="链式管理" id="chain-panel" hidden>
+            <section class="panel ws-panel" aria-label="链式管理" id="chain-panel" data-ws="chain" role="tabpanel" hidden>
                 <div class="panel-head">
                     <div class="panel-title">
                         <span class="panel-icon" aria-hidden="true"><svg class="icon"><use href="#i-zap"></use></svg></span>
@@ -491,7 +541,7 @@
             </section>
 
             <!-- 运行日志 -->
-            <section class="panel panel-logs" aria-label="运行日志">
+            <section class="panel panel-logs ws-panel" aria-label="运行日志" id="logs-panel" data-ws="logs" role="tabpanel">
                 <div class="panel-head">
                     <div class="panel-title">
                         <span class="panel-icon" aria-hidden="true"><svg class="icon"><use href="#i-terminal"></use></svg></span>

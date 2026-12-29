@@ -249,8 +249,56 @@
     function tokenTail(url) {
         var idx = String(url || "").indexOf("token=");
         if (idx < 0) return "····";
-        var token = String(url).slice(idx + 6);
+        var token = String(url).slice(idx + 6).split("&")[0];
         return token ? token.slice(-4) : "····";
+    }
+
+    /* ---------- 订阅链接的 IPv6 模式（只改链接参数，存浏览器本地） ---------- */
+
+    var SUB_IP_MODE_KEY = "warp.sub.ipmode.v1";
+    var SUB_IP_MODES = { auto: "", dual: "1", v4: "0" };
+
+    function readSubIpMode() {
+        try {
+            var v = window.localStorage.getItem(SUB_IP_MODE_KEY);
+            return Object.prototype.hasOwnProperty.call(SUB_IP_MODES, v) ? v : "auto";
+        } catch (e) {
+            return "auto";
+        }
+    }
+
+    /** 实际交给客户端的订阅链接：自动模式原样，其余追加 &ipv6=1 / &ipv6=0。 */
+    function subLink() {
+        if (!state.subUrl) return "";
+        var flag = SUB_IP_MODES[readSubIpMode()];
+        return flag ? state.subUrl + (state.subUrl.indexOf("?") >= 0 ? "&" : "?") + "ipv6=" + flag : state.subUrl;
+    }
+
+    function paintSubIpMode() {
+        var mode = readSubIpMode();
+        var btns = document.querySelectorAll("[data-ip-mode]");
+        for (var i = 0; i < btns.length; i++) {
+            var on = btns[i].getAttribute("data-ip-mode") === mode;
+            btns[i].classList.toggle("is-active", on);
+            btns[i].setAttribute("aria-checked", on ? "true" : "false");
+        }
+    }
+
+    function bindSubIpMode() {
+        paintSubIpMode();
+        var btns = document.querySelectorAll("[data-ip-mode]");
+        for (var i = 0; i < btns.length; i++) {
+            btns[i].addEventListener("click", function (ev) {
+                var mode = ev.currentTarget.getAttribute("data-ip-mode");
+                if (mode === readSubIpMode()) return;
+                try { window.localStorage.setItem(SUB_IP_MODE_KEY, mode); } catch (e) { /* 无本地存储时仅本次生效 */ }
+                paintSubIpMode();
+                renderData();
+                renderQr(true);
+                var text = { auto: "自动（客户端用 IPv6 拉订阅时才加入 IPv6 节点）", dual: "IPv4 + IPv6 混合", v4: "仅 IPv4" }[mode];
+                toast("订阅链接已切换为：" + text + "，请重新复制或扫码导入", "info", { duration: 4200 });
+            });
+        }
     }
 
     /**
@@ -425,6 +473,7 @@
             el.logList.scrollTop = el.logList.scrollHeight;
         }
         if (el.logCount) el.logCount.textContent = state.logs.length + " 条";
+        paintWsBadges();
     }
 
     function copyLogs() {
@@ -906,6 +955,7 @@
 
     /** 全量渲染：状态胶囊 → 四张概览卡 → 凭证面板 → 订阅面板 → 初始化入口。 */
     function renderData() {
+        syncWorkspace();
         var wg = state.status ? state.status.wg : null;
         var masque = state.status ? state.status.masque : null;
         var loaded = !!state.status;
@@ -1041,7 +1091,7 @@
         // 只有「凭证齐全 + 已拿到 subUrl」才展示 / 允许复制这条链接：
         // 否则 /api/subtoken 虽已生成 token，但 /sub 必然 404，展示出来自相矛盾。
         if (el.subUrl && document.activeElement !== el.subUrl) {
-            el.subUrl.value = subReady ? state.subUrl : "";
+            el.subUrl.value = subReady ? subLink() : "";
         }
         el.subUrl.placeholder = "完成初始化后生成订阅链接";
         el.btnCopySub.disabled = !subReady;
@@ -1077,6 +1127,7 @@
      * @param {boolean} [force] 强制重绘（链接未变但凭证状态变了时用）
      */
     function renderQr(force) {
+        var link = subLink();
         var qrReady = allReady() && !!state.subUrl;
         if (!qrReady) {
             lastQrUrl = "";
@@ -1088,7 +1139,7 @@
 
         el.qrFrame.classList.remove("is-empty");
         el.qrCaptionText.textContent = "手机扫码导入";
-        if (!force && lastQrUrl === state.subUrl) return;
+        if (!force && lastQrUrl === link) return;
 
         el.subQrBox.textContent = "";
         if (!window.WarpQR || typeof window.WarpQR.toSvg !== "function") {
@@ -1097,14 +1148,14 @@
             return;
         }
         try {
-            var svg = window.WarpQR.toSvg(state.subUrl, {
+            var svg = window.WarpQR.toSvg(link, {
                 margin: 3,
                 scale: 8,
                 dark: "#11171e",
                 light: "#ffffff"
             });
             el.subQrBox.innerHTML = svg;
-            lastQrUrl = state.subUrl;
+            lastQrUrl = link;
         } catch (e) {
             lastQrUrl = "";
             log("生成二维码失败：" + (e && e.message ? e.message : e), "err");
@@ -1760,7 +1811,7 @@
             toast("订阅链接尚未就绪，请先完成初始化", "info");
             return;
         }
-        var ok = await copyText(state.subUrl);
+        var ok = await copyText(subLink());
         if (ok) {
             log("订阅链接已复制到剪贴板", "ok");
             toast("订阅链接已复制", "ok");
@@ -1777,7 +1828,7 @@
             return;
         }
         // 走 clash:// 协议直接唤起客户端导入，不新开标签页
-        window.location.href = "clash://install-config?url=" + encodeURIComponent(state.subUrl);
+        window.location.href = "clash://install-config?url=" + encodeURIComponent(subLink());
         log("正在唤起 Clash 客户端导入订阅", "info");
     }
 
@@ -1787,7 +1838,7 @@
             return;
         }
         // 走 shadowrocket://add/sub:// 唤起小火箭添加订阅（同一订阅地址，服务端按 UA 返回小火箭格式）
-        window.location.href = "shadowrocket://add/sub://" + window.btoa(state.subUrl);
+        window.location.href = "shadowrocket://add/sub://" + window.btoa(subLink());
         log("正在唤起小火箭（Shadowrocket）导入订阅", "info");
     }
 
@@ -2766,6 +2817,9 @@
         bindWorkflowModal();
         bindChain();
         bindVersionModal();
+        bindSubIpMode();
+        bindWorkspace();
+        bindCollapsibles();
 
         el.btnInit.addEventListener("click", runSafely(onInit));
         el.btnResetSub.addEventListener("click", runSafely(resetSub));
@@ -3268,6 +3322,7 @@
     }
 
     function updateChainSummary(extra) {
+        paintWsBadges();
         if (!chainEl.summary) return;
         var nodes = state.chain.nodes;
         var total = nodes.length;
@@ -6444,7 +6499,13 @@
             empty: $("snap-empty"),
             btnRefresh: $("btn-snap-refresh"),
             btnPreview: $("btn-snap-preview"),
-            btnClear: $("btn-snap-clear")
+            btnClear: $("btn-snap-clear"),
+            previewIcon: $("btn-snap-preview-icon"),
+            previewSpinner: $("btn-snap-preview-spinner"),
+            previewText: $("btn-snap-preview-text"),
+            body: $("snap-body"),
+            loading: $("snap-loading"),
+            loadingText: $("snap-loading-text")
         };
     }
 
@@ -6481,12 +6542,24 @@
         window.setTimeout(function () { btn.classList.remove("is-copied"); }, 1100);
     }
 
-    function setSnapBusy(busy) {
+    function setSnapBusy(busy, previewing) {
         snap.loading = busy;
         snapEl.btnRefresh.disabled = busy;
         snapEl.btnPreview.disabled = busy;
-        snapEl.btnClear.disabled = busy;
-        snapEl.btnPreview.setAttribute("aria-busy", busy ? "true" : "false");
+        snapEl.btnClear.disabled = busy || !snap.items.length;
+        snapEl.btnPreview.setAttribute("aria-busy", busy && previewing ? "true" : "false");
+        var gen = !!(busy && previewing);
+        if (snapEl.previewIcon) snapEl.previewIcon.hidden = gen;
+        if (snapEl.previewSpinner) snapEl.previewSpinner.hidden = !gen;
+        if (snapEl.previewText) snapEl.previewText.textContent = gen ? "生成中…" : "现场生成";
+        if (snapEl.loading) snapEl.loading.hidden = !busy;
+        if (snapEl.loadingText) snapEl.loadingText.textContent = gen ? "正在按订阅同样的逻辑生成节点（拉取在线端点与落地节点，约 1–6 秒）…" : "正在读取拉取记录…";
+        if (snapEl.body) {
+            snapEl.body.classList.toggle("is-loading", busy);
+            snapEl.body.setAttribute("aria-busy", busy ? "true" : "false");
+        }
+        if (snapEl.select) snapEl.select.disabled = busy || snapEl.select.options.length <= 1 && !snapEl.select.value;
+        if (snapEl.previewClient) snapEl.previewClient.disabled = busy;
     }
 
     async function loadSnapHistory(manual) {
@@ -6511,13 +6584,21 @@
     async function runSnapPreview() {
         if (snap.loading) return;
         var parts = String(snapEl.previewClient.value || "mihomo|0").split("|");
-        setSnapBusy(true);
+        setSnapBusy(true, true);
+        var started = Date.now();
         try {
             var r = await api("/api/sub/preview?client=" + encodeURIComponent(parts[0]) + "&ipv6=" + (parts[1] === "1" ? "1" : "0"));
             if (!r.ok || !r.body || !r.body.snapshot) throw new Error(errOf(r));
             snap.preview = r.body.snapshot;
             snap.selected = snap.preview.id;
+            snap.filter = "all";
+            snap.query = "";
+            if (snapEl.search) snapEl.search.value = "";
+            // 至少展示 450ms 的加载态，避免一闪而过看不出「已重新生成」
+            var wait = 450 - (Date.now() - started);
+            if (wait > 0) await new Promise(function (resolve) { window.setTimeout(resolve, wait); });
             renderSnap();
+            toast("已生成 " + snapTotal(snap.preview) + " 个节点（" + snapClientText(snap.preview) + "）", "ok");
             log("现场生成节点快照：" + snapTotal(snap.preview) + " 个节点", "ok");
         } catch (e) {
             toast("生成失败：" + chainErrText(e), "err");
@@ -6562,7 +6643,9 @@
     }
 
     function snapClientText(s) {
-        return (s.client === "shadowrocket" ? "小火箭" : "mihomo") + " · " + (s.ipv6 ? "IPv6" : "IPv4");
+        var ip = s.ipv6 ? "IPv4 + IPv6" : "仅 IPv4";
+        if (s.ipMode === "auto") ip += "（自动）";
+        return (s.client === "shadowrocket" ? "小火箭" : "mihomo") + " · " + ip;
     }
 
     function snapOptionText(s) {
@@ -6737,10 +6820,163 @@
         snapEl.tableWrap.hidden = !has;
         snapEl.empty.hidden = has;
         snapEl.btnClear.disabled = !snap.items.length;
-        if (!has) return;
+        if (!has) { paintWsBadges(); return; }
         renderSnapMeta(s);
         renderSnapCounts(s);
         renderSnapTable();
+        paintWsBadges();
+    }
+
+    /* ------------------------------ 工作区页签 ------------------------------ */
+
+    /* 订阅分发以外的面板收进页签：一次只展示一个，选择记在 localStorage。
+       面板自身的 hidden 属性仍表示「版本门控未开启」，页签按钮随之显隐；
+       非当前页签用 is-ws-inactive 类隐藏，不动 hidden，互不干扰。 */
+    var WS_KEY = "warp.ws.tab.v1";
+    var WS_ORDER = ["snap", "chain", "cred", "logs"];
+    var ws = { active: "", bound: false, userChose: false };
+
+    function wsPanel(key) {
+        return document.querySelector('[data-ws="' + key + '"]');
+    }
+
+    function wsTab(key) {
+        return document.querySelector('[data-ws-tab="' + key + '"]');
+    }
+
+    function wsStored() {
+        try { return window.localStorage.getItem(WS_KEY) || ""; } catch (e) { return ""; }
+    }
+
+    function wsAvailableKeys() {
+        var keys = [];
+        for (var i = 0; i < WS_ORDER.length; i++) {
+            var p = wsPanel(WS_ORDER[i]);
+            if (p && !p.hidden) keys.push(WS_ORDER[i]);
+        }
+        return keys;
+    }
+
+    function syncWorkspace() {
+        if (!ws.bound) return;
+        var keys = wsAvailableKeys();
+        for (var i = 0; i < WS_ORDER.length; i++) {
+            var t = wsTab(WS_ORDER[i]);
+            if (t) t.hidden = keys.indexOf(WS_ORDER[i]) < 0;
+        }
+        if (!keys.length) return;
+        if (!ws.userChose || keys.indexOf(ws.active) < 0) {
+            var stored = wsStored();
+            // 未初始化时优先展示凭证页（初始化按钮在那里）
+            var notReady = state.status && !allReady();
+            ws.active = notReady && keys.indexOf("cred") >= 0 ? "cred"
+                : (keys.indexOf(stored) >= 0 ? stored : keys[0]);
+        }
+        for (var j = 0; j < WS_ORDER.length; j++) {
+            var key = WS_ORDER[j];
+            var on = key === ws.active;
+            var panel = wsPanel(key);
+            var tab = wsTab(key);
+            if (panel) panel.classList.toggle("is-ws-inactive", !on);
+            if (tab) {
+                tab.classList.toggle("is-active", on);
+                tab.setAttribute("aria-selected", on ? "true" : "false");
+                tab.tabIndex = on ? 0 : -1;
+            }
+        }
+        paintWsBadges();
+    }
+
+    function selectWs(key, focusTab) {
+        if (wsAvailableKeys().indexOf(key) < 0) return;
+        ws.active = key;
+        ws.userChose = true;
+        try { window.localStorage.setItem(WS_KEY, key); } catch (e) { /* 忽略 */ }
+        syncWorkspace();
+        if (focusTab) { var t = wsTab(key); if (t) t.focus(); }
+    }
+
+    function setWsBadge(id, text, tone) {
+        var node = $(id);
+        if (!node) return;
+        node.textContent = text || "";
+        node.hidden = !text;
+        node.className = "ws-tab-badge" + (tone ? " is-" + tone : "");
+    }
+
+    function paintWsBadges() {
+        if (!ws.bound) return;
+        setWsBadge("ws-badge-snap", snap.items.length ? String(snap.items.length) : "");
+        var chainNodes = state.chain && Array.isArray(state.chain.nodes) ? state.chain.nodes.length : 0;
+        setWsBadge("ws-badge-chain", chainNodes ? String(chainNodes) : "");
+        if (state.status) setWsBadge("ws-badge-cred", credCount() + "/2", allReady() ? "ok" : "warn");
+        setWsBadge("ws-badge-logs", state.logs.length ? String(state.logs.length) : "");
+    }
+
+    function bindWorkspace() {
+        var nav = $("ws-tabs");
+        if (!nav) return;
+        ws.bound = true;
+        nav.addEventListener("click", function (ev) {
+            var t = ev.target && ev.target.closest ? ev.target.closest("[data-ws-tab]") : null;
+            if (!t) return;
+            selectWs(t.getAttribute("data-ws-tab"), false);
+            // 页签栏处在视口下半部分时，把它滚到顶部，切换后的内容直接可见
+            var top = nav.getBoundingClientRect().top;
+            if (top > window.innerHeight * 0.45 && typeof nav.scrollIntoView === "function") {
+                nav.scrollIntoView({ block: "start", behavior: "smooth" });
+            }
+        });
+        nav.addEventListener("keydown", function (ev) {
+            if (ev.key !== "ArrowRight" && ev.key !== "ArrowLeft" && ev.key !== "Home" && ev.key !== "End") return;
+            var keys = wsAvailableKeys();
+            var idx = keys.indexOf(ws.active);
+            if (ev.key === "ArrowRight") idx = (idx + 1) % keys.length;
+            else if (ev.key === "ArrowLeft") idx = (idx - 1 + keys.length) % keys.length;
+            else if (ev.key === "Home") idx = 0;
+            else idx = keys.length - 1;
+            ev.preventDefault();
+            selectWs(keys[idx], true);
+        });
+        // 门控面板（节点快照 / 链式管理）在 /version 返回后才去掉 hidden：监听后同步页签
+        if (typeof MutationObserver === "function") {
+            var mo = new MutationObserver(function () { syncWorkspace(); });
+            for (var i = 0; i < WS_ORDER.length; i++) {
+                var p = wsPanel(WS_ORDER[i]);
+                if (p) mo.observe(p, { attributes: true, attributeFilter: ["hidden"] });
+            }
+        }
+        syncWorkspace();
+    }
+
+    /* ------------------------------ 可收起区块 ------------------------------ */
+
+    /* <details data-collapse-key="...">：展开 / 收起状态记在 localStorage，刷新后保持。 */
+    var FOLD_KEY = "warp.fold.v1";
+
+    function readFolds() {
+        try {
+            var data = JSON.parse(window.localStorage.getItem(FOLD_KEY) || "{}");
+            return data && typeof data === "object" && !Array.isArray(data) ? data : {};
+        } catch (e) {
+            return {};
+        }
+    }
+
+    function bindCollapsibles() {
+        var saved = readFolds();
+        var folds = document.querySelectorAll("details[data-collapse-key]");
+        for (var i = 0; i < folds.length; i++) {
+            (function (d) {
+                var key = d.getAttribute("data-collapse-key");
+                if (Object.prototype.hasOwnProperty.call(saved, key)) d.open = !!saved[key];
+                d.addEventListener("toggle", function () {
+                    var all = readFolds();
+                    all[key] = d.open;
+                    try { window.localStorage.setItem(FOLD_KEY, JSON.stringify(all)); } catch (e) { /* 忽略 */ }
+                });
+            })(folds[i]);
+        }
     }
 
     function boot() {

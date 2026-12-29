@@ -1,4 +1,4 @@
-const Version = '1.0', Build = '2026-12-30 03:00:00';
+const Version = '1.0', Build = '2026-12-30 03:30:00';
 /* =============================================================================
  * WARP订阅管理面板 — WARP -> mihomo 订阅生成（Cloudflare Workers / Pages 单文件后端）
  *
@@ -4913,6 +4913,22 @@ function isIpv6Request(request) {
     return isIpv6Address(requestClientIp(request));
 }
 
+/**
+ * 本次订阅是否包含 IPv6 节点：订阅链接上的 `ipv6` 参数优先——
+ *   ipv6=1 始终混合（IPv4 + IPv6 节点）；ipv6=0 只要 IPv4；
+ *   缺省 / 其他值 = 自动：客户端用 IPv6 拉订阅时才混合（旧行为）。
+ * 双栈网络的客户端多半用 IPv4 拉订阅，自动模式下会漏掉 IPv6 节点，可在链接里强制 ipv6=1。
+ * @param {URL} url 请求 URL
+ * @param {Request} request 访问请求
+ * @returns {boolean}
+ */
+function subWantsIpv6(url, request) {
+    const mode = url.searchParams.get("ipv6");
+    if (mode === "1") return true;
+    if (mode === "0") return false;
+    return isIpv6Request(request);
+}
+
 async function handleSub(env, url, ua, includeIpv6 = false, ctx = null, request = null) {
     if (!env || !env.KV) return subNotFound();
     // 必须先出现非空的 token 参数，才允许读取 KV，避免被爬虫爆破 KV 空间
@@ -4937,7 +4953,9 @@ async function handleSub(env, url, ua, includeIpv6 = false, ctx = null, request 
 
     // 记录本次拉取的节点快照（后台「节点快照」面板展示）：放进 waitUntil，不拖慢订阅响应
     if (method0(request) !== "HEAD") {
-        const task = recordSubSnapshot(env, buildSubSnapshot(built, { kind: "pull", ua, includeIpv6, request }));
+        const ipParam = url.searchParams.get("ipv6");
+        const ipMode = ipParam === "1" ? "dual" : ipParam === "0" ? "v4" : "auto";
+        const task = recordSubSnapshot(env, buildSubSnapshot(built, { kind: "pull", ua, includeIpv6, request, ipMode }));
         if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(task);
         else await task;
     }
@@ -5007,7 +5025,7 @@ async function buildSubscription(env, wg, masque, { shadowrocket, includeIpv6, u
  * 把一次生成结果整理成可存储 / 可展示的快照（字段名尽量短，控制 KV 体积）。
  * @returns {object} 快照
  */
-function buildSubSnapshot(built, { kind, ua, includeIpv6, request }) {
+function buildSubSnapshot(built, { kind, ua, includeIpv6, request, ipMode = "auto" }) {
     const cf = request && request.cf ? request.cf : {};
     const landing = [];
     for (const node of built.chain) {
@@ -5031,6 +5049,7 @@ function buildSubSnapshot(built, { kind, ua, includeIpv6, request }) {
         client: built.client,
         ua: String(ua || "").slice(0, SUB_SNAPSHOT_UA_MAX),
         ipv6: !!includeIpv6,
+        ipMode,
         colo: typeof cf.colo === "string" ? cf.colo : "",
         country: typeof cf.country === "string" ? cf.country : "",
         endpointSource: built.remote ? "remote" : "builtin",
@@ -5087,7 +5106,7 @@ async function handleSubPreview(env, url, ua, request) {
     const shadowrocket = url.searchParams.get("client") === "shadowrocket";
     const includeIpv6 = url.searchParams.get("ipv6") === "1";
     const built = await buildSubscription(env, wg, masque, { shadowrocket, includeIpv6, ua });
-    return json({ ok: true, snapshot: buildSubSnapshot(built, { kind: "preview", ua, includeIpv6, request }) });
+    return json({ ok: true, snapshot: buildSubSnapshot(built, { kind: "preview", ua, includeIpv6, request, ipMode: includeIpv6 ? "dual" : "v4" }) });
 }
 
 /**
@@ -7736,7 +7755,7 @@ export default {
             /* ---- 订阅：唯一免鉴权但需要 token ---- */
             if (pathname === "/sub") {
                 if (method !== "GET" && method !== "HEAD") return subNotFound();
-                return await handleSub(env, url, ua, isIpv6Request(request), ctx, request);
+                return await handleSub(env, url, ua, subWantsIpv6(url, request), ctx, request);
             }
 
             /* ---- 公开统计：免鉴权、不读 KV（必须排在 /api 前缀鉴权块之前） ---- */
