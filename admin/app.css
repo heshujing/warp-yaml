@@ -6576,3 +6576,109 @@ body.is-sorting {
         flex: 1;
     }
 }
+
+/* ----------------------------------------------------------------------------
+ * 宽屏左右结构：左侧页头 + 实例概览（吸附在左侧），右侧订阅分发与工作区
+ * 窄屏（< 1200px）保持原来的上下堆叠。
+ * -------------------------------------------------------------------------- */
+
+.side-col,
+.main-col {
+    min-width: 0;
+}
+
+@media (min-width: 1200px) {
+    .topbar-inner,
+    .frame-content {
+        max-width: 1760px;
+    }
+
+    #main-content {
+        display: grid;
+        grid-template-columns: 292px minmax(0, 1fr);
+        gap: 22px;
+        align-items: start;
+    }
+
+    .side-col {
+        position: sticky;
+        top: 80px;
+        max-height: calc(100vh - 92px);
+        overflow-y: auto;
+        scrollbar-width: none;
+    }
+
+    .side-col::-webkit-scrollbar {
+        display: none;
+    }
+
+    .side-col .page-head {
+        padding-bottom: 10px;
+    }
+
+    /* 顶栏已有品牌名：侧栏里省掉眉标与副标题，把高度留给概览卡片 */
+    .side-col .eyebrow,
+    .side-col .page-head > p {
+        display: none;
+    }
+
+    .side-col .title-row {
+        margin-bottom: 8px;
+    }
+
+    .side-col .page-head h1 {
+        font-size: 28px;
+    }
+
+    .side-col .stats-grid {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 8px;
+        margin-bottom: 0;
+    }
+
+    .side-col .fold-overview {
+        margin-bottom: 0;
+    }
+
+    /* 紧凑卡片：标签 / 数值 / 说明三行在左，图标居中靠右 */
+    .side-col .stat {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        column-gap: 10px;
+        padding: 11px 14px;
+    }
+
+    .side-col .stat-top {
+        display: contents;
+    }
+
+    .side-col .stat-label {
+        grid-column: 1;
+        grid-row: 1;
+    }
+
+    .side-col .stat-icon {
+        grid-column: 2;
+        grid-row: 1 / span 3;
+        align-self: center;
+        width: 30px;
+        height: 30px;
+    }
+
+    .side-col .stat-value {
+        grid-column: 1;
+        grid-row: 2;
+        margin-top: 3px;
+        font-size: 21px;
+    }
+
+    .side-col .stat-value.is-text {
+        font-size: 19px;
+    }
+
+    .side-col .stat-sub {
+        grid-column: 1;
+        grid-row: 3;
+        margin-top: 4px;
+    }
+}

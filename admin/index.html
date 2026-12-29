@@ -115,6 +115,8 @@
     <div class="frame-content">
         <main id="main-content">
 
+            <!-- 宽屏左右结构：左侧页头 + 实例概览（吸附靠边），右侧订阅分发与工作区 -->
+            <aside class="side-col" aria-label="实例概览侧栏">
             <!-- 页头：状态胶囊与标题同一行组 -->
             <header class="page-head">
                 <div class="title-row">
@@ -195,7 +197,9 @@
                 </article>
             </section>
             </details>
+            </aside>
 
+            <div class="main-col">
             <!-- 订阅分发：紧接概览卡片，首屏主要操作 -->
             <section class="panel panel-hero" aria-label="订阅分发">
                 <div class="panel-head">
@@ -569,6 +573,7 @@
                     <div class="log-list" id="log-list" role="log" aria-live="polite" aria-label="运行日志" tabindex="0"></div>
                 </div>
             </section>
+            </div>
         </main>
 
         <footer class="page-foot">
