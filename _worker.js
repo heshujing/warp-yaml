@@ -1,4 +1,4 @@
-const Version = '1.0', Build = '2026-12-30 02:30:00';
+const Version = '1.0', Build = '2026-12-30 03:00:00';
 /* =============================================================================
  * WARP订阅管理面板 — WARP -> mihomo 订阅生成（Cloudflare Workers / Pages 单文件后端）
  *
@@ -39,6 +39,8 @@ const Version = '1.0', Build = '2026-12-30 02:30:00';
  *   GET  /api/chain           列出全部链式落地节点
  *   POST /api/chain           添加链式落地节点（携带有效 verifyToken 免重复验证，否则一律由后端重新验证后写入 KV）
  *   DELETE /api/chain?id=...  删除指定 id 的链式落地节点
+ *   GET  /api/sub/history     最近若干次 /sub 拉取实际下发的节点快照（DELETE 清空）
+ *   GET  /api/sub/preview     按 /sub 同一逻辑现场生成一次节点快照（不计入历史）
  *   GET  /sub?token=...       订阅配置（按 UA 分流：UA 含 shadowrocket 返回小火箭订阅，
  *                             其余返回 mihomo YAML；YAML 会附带 VPN Gate OpenVPN 落地节点，见第 8.2 节；
  *                             来源 IP 为 IPv6 时额外追加各协议 ipv6s 字段的补充节点（端口复用 ports），否则保持 IPv4 输出不变）
@@ -1528,12 +1530,12 @@ const MIHOMO_TEMPLATE = `
 #   ips.json 同名协议块实时覆盖，拉取失败 / 结构非法一律回退内置 CFG.endpoints）：
 #   端点按协议区分 IP 与端口并交叉展开（IP 外层、端口内层；ips 里自带合法端口的条目
 #   只生成 1 个该端口节点、不与 ports 交叉），序号按协议各自从 1 递增
-#   节点名格式：协议-序号（不含端点，端点见各节点 server/port 字段）
-#   例：AmneziaWG-1 / MASQUE_H2-1 / MASQUE_H3-1（同协议内序号各自从 1 递增）
+#   节点名格式：<图标> <协议简称>[ v6] <地址组号>·<端口>（见 warpNodeBaseName）
+#   例：🛡️ WG 03·4500 / ⚡ MASQUE 02·443 / 🌐 MASQUE-TCP 01·8443（同组号 = 同一地址、不同端口）
 #   协议固定三种：AmneziaWG、MASQUE_H2、MASQUE_H3（改标签见 PROTOCOL_* 常量）
 #   分组为「🚀 节点选择」（select）、「⚡ 自动选择」（url-test）、「🏠 落地选择」（select），定义见下方 proxy-groups。
 #   组名以 emoji 开头便于在客户端里一眼区分用途（组名含 emoji 与空格，YAML 里一律双引号）。
-#   节点名含连字符与下划线（如 MASQUE_H2-1），流式列表里一律保持双引号（生成器已用 JSON.stringify 输出）。
+#   节点名含 emoji、空格与「·」，流式列表里一律保持双引号（生成器已用 JSON.stringify 输出）。
 #
 # 占位符（只有这五个，名字固定，请勿新增第六个；按行替换，注释行不参与替换）：
 #   __PROXIES__     位于 proxies: 之下，独占一行（保留 2 空格缩进）。
@@ -2044,6 +2046,14 @@ async function fetchRemoteEndpoints(env, ua = "") {
  * @returns {Promise<object>} 本次请求使用的端点配置（永不为 null）
  */
 async function resolveEndpoints(env, ua = "") {
+    return (await resolveEndpointsDetailed(env, ua)).endpoints;
+}
+
+/**
+ * 同 resolveEndpoints，额外返回本次是否用上了在线 ips.json（供节点快照展示端点来源）。
+ * @returns {Promise<{endpoints: object, remote: boolean}>}
+ */
+async function resolveEndpointsDetailed(env, ua = "") {
     const base = isPlainObject(CFG.endpoints) ? CFG.endpoints : {};
     const remote = await fetchRemoteEndpoints(env, ua);
     const merged = { ...base, ...(remote || {}) };
@@ -2055,7 +2065,7 @@ async function resolveEndpoints(env, ua = "") {
             if (!hasOwn(remote, protocol)) delete merged[protocol];
         }
     }
-    return merged;
+    return { endpoints: merged, remote: !!remote };
 }
 
 /**
@@ -2360,10 +2370,25 @@ function expandEndpoints(protocol, masque, endpoints = CFG.endpoints, includeIpv
  * @param {{ipv6?: boolean}} [options] ipv6 标记
  * @returns {Array<{ip: string, port: number}>} 端点列表
  */
+/**
+ * 给端点标记来源网段（仅 CIDR 条目），供「节点快照」展示「从哪个网段随机取的地址」。
+ * 只加一个只读展示字段 cidr，渲染节点时不读取它，订阅正文不变。
+ * @param {{ip: string, port: number}} endpoint 端点
+ * @param {string} source 原始条目（已拆掉端口）
+ * @returns {{ip: string, port: number, cidr?: string}}
+ */
+function tagEndpointSource(endpoint, source, idx = 0, ipv6 = false) {
+    if (typeof source === "string" && source.includes("/")) endpoint.cidr = source;
+    if (idx > 0) endpoint.idx = idx;
+    if (ipv6) endpoint.v6 = true;
+    return endpoint;
+}
+
 function expandEndpointEntries(rawIps, rawPorts, fallback, { ipv6 = false } = {}) {
     const ips = rawIps.length ? rawIps : [fallback.ip];
     const ports = rawPorts.length ? rawPorts : [fallback.port];
     const list = [];
+    let entryIndex = 0;   // 已解析成功的地址条目序号（节点名里的「地址组号」，同组节点共用同一地址）
     for (const ip of ips) {
         // 条目自带合法端口 → 只出 1 个该端口节点（忽略 ports 列表）；否则与全部 ports 交叉
         const presetPort = explicitPortOf(ip);
@@ -2384,12 +2409,13 @@ function expandEndpointEntries(rawIps, rawPorts, fallback, { ipv6 = false } = {}
         // 合法 IPv6 统一规范为 RFC 5952 文本（字符串条目已去方括号，对象条目可能带方括号，这里一并处理）；
         // IPv4 与域名原样返回，非 IPv6 输出不受影响
         resolvedIp = normalizeEndpointHost(resolvedIp);
+        entryIndex += 1;
         if (presetPort > 0) {
-            list.push(parseEndpoint({ ip: resolvedIp, port: presetPort }, fallback.port, fallback));
+            list.push(tagEndpointSource(parseEndpoint({ ip: resolvedIp, port: presetPort }, fallback.port, fallback), ipOnly, entryIndex, ipv6));
             continue;
         }
         for (const port of ports) {
-            list.push(parseEndpoint({ ip: resolvedIp, port: /** @type {string|number} */ (port) }, fallback.port, fallback));
+            list.push(tagEndpointSource(parseEndpoint({ ip: resolvedIp, port: /** @type {string|number} */ (port) }, fallback.port, fallback), ipOnly, entryIndex, ipv6));
         }
     }
     return list;
@@ -2445,6 +2471,24 @@ function 统计节点数(endpoints = CFG.endpoints) {
  * @param {string} base 基础名
  * @returns {string} 唯一节点名
  */
+/**
+ * WARP 节点展示名：`<图标> <协议简称>[ v6] <地址组号>·<端口>`，如 `🛡️ WG 03·4500`、`⚡ MASQUE 02·443`、
+ * `🌐 MASQUE-TCP 01·8443`、`🛡️ WG v6 01·2408`。地址组号 = ips（或 ipv6s）里第几个地址条目，
+ * 同组号的节点共用同一个地址、只差端口；重名时由 uniqueNodeName 追加 -2 / -3。
+ * 协议内部标识（AmneziaWG / MASQUE_H2 / MASQUE_H3）保持不变，只用于统计与配置键。
+ */
+const WARP_NODE_LABELS = {
+    [PROTOCOL_AWG]: "🛡️ WG",
+    [PROTOCOL_H3]: "⚡ MASQUE",
+    [PROTOCOL_H2]: "🌐 MASQUE-TCP",
+};
+
+function warpNodeBaseName(protocol, endpoint) {
+    const label = WARP_NODE_LABELS[protocol] || protocol;
+    const group = String(endpoint && endpoint.idx > 0 ? endpoint.idx : 1).padStart(2, "0");
+    return `${label}${endpoint && endpoint.v6 ? " v6" : ""} ${group}·${endpoint.port}`;
+}
+
 function uniqueNodeName(used, base) {
     if (!used.has(base)) {
         used.add(base);
@@ -2693,21 +2737,30 @@ function renderProxy(protocol, wg, masque, endpoint, name) {
  * @returns {{proxies: string, nodeNames: string[]}}
  *          proxies 首字符为 "\n"；nodeNames 顺序与 proxies 中的节点顺序一致。
  */
-function 生成proxies(wg, masque, endpoints = CFG.endpoints, includeIpv6 = false) {
+function 生成proxies(wg, masque, endpoints = CFG.endpoints, includeIpv6 = false, collector = null) {
     const used = new Set();
     const nodeNames = [];
     const blocks = [];
 
     for (const protocol of PROTOCOL_ORDER) {
         // 每协议独立展开（序号各自从 1 起）；IPv6 来源时同协议 IPv4 在前、IPv6 补充节点在后，序号连续
-        expandEndpoints(protocol, masque, endpoints, includeIpv6).forEach((endpoint, index) => {
-            const baseName = `${protocol}-${index + 1}`;
-            const name = uniqueNodeName(used, baseName);
+        expandEndpoints(protocol, masque, endpoints, includeIpv6).forEach((endpoint) => {
+            const name = uniqueNodeName(used, warpNodeBaseName(protocol, endpoint));
             nodeNames.push(name);
             blocks.push(renderProxy(protocol, wg, masque, endpoint, name));
+            collectWarpNode(collector, protocol, endpoint, name);
         });
     }
     return { proxies: blocks.join(""), nodeNames };
+}
+
+/** 把一个 WARP 节点记入快照收集器（collector 为数组时生效；不含任何密钥）。 */
+function collectWarpNode(collector, protocol, endpoint, name) {
+    if (!Array.isArray(collector)) return;
+    const item = { n: name, p: protocol, s: endpoint.ip, o: endpoint.port };
+    if (endpoint.cidr) item.c = endpoint.cidr;
+    if (isIpv6Address(endpoint.ip)) item.v6 = 1;
+    collector.push(item);
 }
 
 /**
@@ -2956,8 +3009,8 @@ function renderMihomoConfig(template, {
  *        「🏠 落地选择」里的相对顺序）；省略/空数组时输出与改动前保持等价
  * @returns {string} 可被 mihomo 直接加载的完整 YAML（确定性输出，无时间戳）
  */
-function 生成完整配置(wg, masque, vpnGateNodes = [], endpoints = CFG.endpoints, includeIpv6 = false, chainNodes = []) {
-    const { proxies, nodeNames } = 生成proxies(wg, masque, endpoints, includeIpv6);
+function 生成完整配置(wg, masque, vpnGateNodes = [], endpoints = CFG.endpoints, includeIpv6 = false, chainNodes = [], collector = null) {
+    const { proxies, nodeNames } = 生成proxies(wg, masque, endpoints, includeIpv6, collector);
     const gate = Array.isArray(vpnGateNodes) ? vpnGateNodes : [];
     // 每个落地节点块自带前导 "\n"；用 "\n" 连接后相邻两块之间恰好是 1 个空行
     const vpnGateProxies = gate.map(renderVpnGateProxy).join("\n");
@@ -3134,13 +3187,14 @@ function shadowrocketMasqueLink(dev, endpoint, name, network) {
  * @param {boolean} [includeIpv6] 是否为 IPv6 来源请求（为 true 时追加各协议 ipv6s 补充节点）
  * @returns {string[]} 链接数组，顺序与 mihomo 订阅里的节点顺序一致
  */
-function 生成Shadowrocket链接(wg, masque, endpoints = CFG.endpoints, includeIpv6 = false) {
+function 生成Shadowrocket链接(wg, masque, endpoints = CFG.endpoints, includeIpv6 = false, collector = null) {
     const used = new Set();
     const links = [];
 
     for (const protocol of PROTOCOL_ORDER) {
-        expandEndpoints(protocol, masque, endpoints, includeIpv6).forEach((endpoint, index) => {
-            const name = uniqueNodeName(used, `${protocol}-${index + 1}`);
+        expandEndpoints(protocol, masque, endpoints, includeIpv6).forEach((endpoint) => {
+            const name = uniqueNodeName(used, warpNodeBaseName(protocol, endpoint));
+            collectWarpNode(collector, protocol, endpoint, name);
             if (protocol === PROTOCOL_AWG) {
                 links.push(shadowrocketWgLink(wg, endpoint, name));
             } else {
@@ -3162,8 +3216,8 @@ function 生成Shadowrocket链接(wg, masque, endpoints = CFG.endpoints, include
  * @param {boolean} [includeIpv6] 是否为 IPv6 来源请求（为 true 时追加各协议 ipv6s 补充节点）
  * @returns {string} Base64 订阅正文（UTF-8 安全）
  */
-function 生成Shadowrocket订阅(wg, masque, endpoints = CFG.endpoints, includeIpv6 = false) {
-    const links = 生成Shadowrocket链接(wg, masque, endpoints, includeIpv6);
+function 生成Shadowrocket订阅(wg, masque, endpoints = CFG.endpoints, includeIpv6 = false, collector = null) {
+    const links = 生成Shadowrocket链接(wg, masque, endpoints, includeIpv6, collector);
     if (!links.length) throw new Error("shadowrocket subscription is empty");
     return b64(te.encode(links.join("\n")));
 }
@@ -4859,7 +4913,7 @@ function isIpv6Request(request) {
     return isIpv6Address(requestClientIp(request));
 }
 
-async function handleSub(env, url, ua, includeIpv6 = false) {
+async function handleSub(env, url, ua, includeIpv6 = false, ctx = null, request = null) {
     if (!env || !env.KV) return subNotFound();
     // 必须先出现非空的 token 参数，才允许读取 KV，避免被爬虫爆破 KV 空间
     if (!url.searchParams.has("token")) return subNotFound();
@@ -4872,31 +4926,23 @@ async function handleSub(env, url, ua, includeIpv6 = false) {
     const [wg, masque] = await Promise.all([kvJson(env, KV_WG), kvJson(env, KV_MASQUE)]);
     if (!wg || !masque) return subNotFound();
 
-    // UA 分流：小火箭返回 wg:// / masque:// 链接的 Base64 列表；其余一律 mihomo YAML
     const shadowrocket = isShadowrocketUa(ua);
-    let body = "";
+    let built;
     try {
-        if (shadowrocket) {
-            // 小火箭订阅不含落地节点：不请求 VPN Gate、也不读 / 不写 vpngate:pool:v2，
-            // 但同样实时拉一次 admin/ips.json 决定节点端点
-            const endpoints = await resolveEndpoints(env, ua);
-            body = 生成Shadowrocket订阅(wg, masque, endpoints, includeIpv6);
-        } else {
-            // YAML 订阅：并行取 VPN Gate 落地节点（库存 + 上游最新版合并）、在线端点配置与
-            // 链式落地节点（直读 KV）。三者都永不抛错：落地节点为空时「🏠 落地选择」只剩
-            // ["🚀 节点选择"]；resolveEndpoints 失败时回退内置 CFG.endpoints；链式节点读失败
-            // 按空列表处理。订阅照常 200。
-            const [vpnGateNodes, endpoints, chainNodes] = await Promise.all([
-                loadVPNGatePool(env),
-                resolveEndpoints(env, ua),
-                readChainNodes(env),
-            ]);
-            body = 生成完整配置(wg, masque, vpnGateNodes, endpoints, includeIpv6, chainNodes);
-        }
+        built = await buildSubscription(env, wg, masque, { shadowrocket, includeIpv6, ua });
     } catch {
         // 凭证损坏同样不给提示，避免暴露内部状态
         return subNotFound();
     }
+
+    // 记录本次拉取的节点快照（后台「节点快照」面板展示）：放进 waitUntil，不拖慢订阅响应
+    if (method0(request) !== "HEAD") {
+        const task = recordSubSnapshot(env, buildSubSnapshot(built, { kind: "pull", ua, includeIpv6, request }));
+        if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(task);
+        else await task;
+    }
+
+    const body = built.body;
     if (shadowrocket) {
         return new Response(body, { status: 200, headers: TEXT_HEADERS });
     }
@@ -4912,9 +4958,140 @@ async function handleSub(env, url, ua, includeIpv6 = false) {
     });
 }
 
+/* ---------------------------------------------------------------------------
+ * 11.2 订阅生成与节点快照
+ *
+ * buildSubscription 是 /sub 与 /api/sub/preview 共用的唯一生成入口，生成时顺带收集节点清单，
+ * 保证「快照里看到的节点」与「客户端实际拿到的节点」是同一次随机结果。
+ * 快照只含节点名 / 协议 / 地址 / 端口 / 来源网段 / 国家，不含任何私钥、token 与代理密码。
+ * 拉取历史存 KV `sub:history:v1`（最近 SUB_HISTORY_MAX 条，新的在前），每次 /sub 拉取 1 次读 + 1 次写，
+ * 写入放在 ctx.waitUntil 里，不影响订阅响应耗时。
+ * ------------------------------------------------------------------------- */
+
+const KV_SUB_HISTORY = "sub:history:v1";
+const SUB_HISTORY_MAX = 12;
+const SUB_SNAPSHOT_UA_MAX = 160;
+
+function method0(request) {
+    return request && typeof request.method === "string" ? request.method.toUpperCase() : "GET";
+}
+
+/**
+ * 生成订阅正文并收集节点清单（YAML 与小火箭两条分支）。
+ * 小火箭订阅不含落地节点：不请求 VPN Gate、也不读 / 不写 vpngate:pool:v2。
+ * YAML 订阅并行取 VPN Gate 落地节点、在线端点配置与链式落地节点，三者都永不抛错。
+ * @param {object} env Worker 环境
+ * @param {object} wg AmneziaWG 设备记录
+ * @param {object} masque MASQUE 设备记录
+ * @param {{shadowrocket: boolean, includeIpv6: boolean, ua: string}} options 生成选项
+ * @returns {Promise<{body: string, client: string, remote: boolean, warp: object[], vpnGate: object[], chain: object[]}>}
+ */
+async function buildSubscription(env, wg, masque, { shadowrocket, includeIpv6, ua }) {
+    const warp = [];
+    if (shadowrocket) {
+        const { endpoints, remote } = await resolveEndpointsDetailed(env, ua);
+        const body = 生成Shadowrocket订阅(wg, masque, endpoints, includeIpv6, warp);
+        return { body, client: "shadowrocket", remote, warp, vpnGate: [], chain: [] };
+    }
+    const [vpnGateNodes, resolved, chainNodes] = await Promise.all([
+        loadVPNGatePool(env),
+        resolveEndpointsDetailed(env, ua),
+        readChainNodes(env),
+    ]);
+    const body = 生成完整配置(wg, masque, vpnGateNodes, resolved.endpoints, includeIpv6, chainNodes, warp);
+    const chain = (Array.isArray(chainNodes) ? chainNodes : []).map(normalizeChainNode).filter((n) => n !== null);
+    return { body, client: "mihomo", remote: resolved.remote, warp, vpnGate: vpnGateNodes || [], chain };
+}
+
+/**
+ * 把一次生成结果整理成可存储 / 可展示的快照（字段名尽量短，控制 KV 体积）。
+ * @returns {object} 快照
+ */
+function buildSubSnapshot(built, { kind, ua, includeIpv6, request }) {
+    const cf = request && request.cf ? request.cf : {};
+    const landing = [];
+    for (const node of built.chain) {
+        landing.push({ n: node.name, p: node.protocol, s: node.host, o: node.port, src: "chain" });
+    }
+    for (const node of built.vpnGate) {
+        landing.push({
+            n: node.name,
+            p: "openvpn",
+            s: node.host,
+            o: node.port,
+            src: "vpngate",
+            cc: vpnGateNodeCountryCode(node),
+            idc: node.classRank === 1 ? 1 : 0,
+        });
+    }
+    return {
+        id: randomHex(6),
+        at: Date.now(),
+        kind,
+        client: built.client,
+        ua: String(ua || "").slice(0, SUB_SNAPSHOT_UA_MAX),
+        ipv6: !!includeIpv6,
+        colo: typeof cf.colo === "string" ? cf.colo : "",
+        country: typeof cf.country === "string" ? cf.country : "",
+        endpointSource: built.remote ? "remote" : "builtin",
+        warp: built.warp,
+        landing,
+    };
+}
+
+/** 读取拉取历史（新的在前）；缺失 / 损坏 / 读失败按空列表处理。 */
+async function readSubHistory(env) {
+    try {
+        const raw = await env.KV.get(KV_SUB_HISTORY);
+        if (!raw) return [];
+        const list = JSON.parse(raw);
+        return Array.isArray(list) ? list.filter((x) => x && typeof x === "object") : [];
+    } catch {
+        return [];
+    }
+}
+
+/** 追加一条拉取快照（只保留最近 SUB_HISTORY_MAX 条）。永不抛错：记录失败不影响订阅。 */
+async function recordSubSnapshot(env, snapshot) {
+    try {
+        const list = await readSubHistory(env);
+        list.unshift(snapshot);
+        await env.KV.put(KV_SUB_HISTORY, JSON.stringify(list.slice(0, SUB_HISTORY_MAX)));
+    } catch {
+        // 静默忽略
+    }
+}
+
+/** GET /api/sub/history：最近若干次客户端拉取订阅时实际下发的节点。 */
+async function handleSubHistory(env) {
+    return json({ ok: true, max: SUB_HISTORY_MAX, items: await readSubHistory(env) });
+}
+
+/** DELETE /api/sub/history：清空拉取历史。 */
+async function handleSubHistoryClear(env) {
+    try {
+        await env.KV.delete(KV_SUB_HISTORY);
+    } catch (e) {
+        return json({ ok: false, error: `清空失败：${errText(e)}` }, 500);
+    }
+    return json({ ok: true });
+}
+
+/**
+ * GET /api/sub/preview?client=mihomo|shadowrocket&ipv6=0|1：
+ * 按与 /sub 完全相同的逻辑现场生成一次，只返回节点快照（不返回订阅正文、不计入拉取历史）。
+ */
+async function handleSubPreview(env, url, ua, request) {
+    const [wg, masque] = await Promise.all([kvJson(env, KV_WG), kvJson(env, KV_MASQUE)]);
+    if (!wg || !masque) return json({ ok: false, error: "凭证未初始化，请先完成「初始化注册」" }, 409);
+    const shadowrocket = url.searchParams.get("client") === "shadowrocket";
+    const includeIpv6 = url.searchParams.get("ipv6") === "1";
+    const built = await buildSubscription(env, wg, masque, { shadowrocket, includeIpv6, ua });
+    return json({ ok: true, snapshot: buildSubSnapshot(built, { kind: "preview", ua, includeIpv6, request }) });
+}
+
 /**
  * 公开统计接口（`/stats`，别名 `/api/stats`）：免鉴权、不读 KV、不写 KV。
- *
  * 实时解析本次请求的端点配置（内置 `CFG.endpoints` + 在线 `admin/ips.json` 合并，
  * 与 `/sub` 生成订阅时用的是同一套解析），输出 JSON：
  *   `{"ok":true,"AmneziaWG":60,"MASQUE_H2":14,"MASQUE_H3":28,"total":102}`
@@ -4983,9 +5160,10 @@ function escapeRegExpText(text) {
     return String(text).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/** WARP 节点名形态：<协议标签>-<序号>（uniqueNodeName 冲突时还会追加 -2 / -3 ...）。 */
+/** WARP 节点名形态：新版 `<图标> <简称>[ v6] <组号>·<端口>` 与旧版 `<协议>-<序号>`（冲突时还会追加 -2 / -3 ...）。 */
 const CHAIN_WARP_NAME_RE = new RegExp(
-    "^(?:" + [PROTOCOL_AWG, PROTOCOL_H2, PROTOCOL_H3].map(escapeRegExpText).join("|") + ")(?:-\\d+)+$"
+    "^(?:(?:" + [PROTOCOL_AWG, PROTOCOL_H2, PROTOCOL_H3].map(escapeRegExpText).join("|") + ")(?:-\\d+)+"
+    + "|(?:" + Object.values(WARP_NODE_LABELS).map(escapeRegExpText).join("|") + ")(?: v6)? \\d+·\\d+(?:-\\d+)*)$"
 );
 
 /** VPN Gate 落地节点名形态：以 -住宅-<n> / -机房-<n> 结尾。 */
@@ -5143,7 +5321,7 @@ function chainNameShapeConflict(name) {
     if (!text) return "节点名称不能为空";
     if (CHAIN_RESERVED_NAMES.has(text)) return `节点名称与 mihomo 保留名「${text}」冲突`;
     if (text === PROTOCOL_AWG || text === PROTOCOL_H2 || text === PROTOCOL_H3 || CHAIN_WARP_NAME_RE.test(text)) {
-        return "节点名称与 WARP 节点命名规则冲突（不得为 <协议>-<序号> 形态）";
+        return "节点名称与 WARP 节点命名规则冲突（不得为「🛡️ WG 01·2408」或「<协议>-<序号>」形态）";
     }
     if (CHAIN_VPNGATE_NAME_RE.test(text)) {
         return "节点名称与 VPN Gate 落地节点命名规则冲突（不得以 -住宅-序号 / -机房-序号 结尾）";
@@ -7542,7 +7720,7 @@ class TlsClient {
  * ========================================================================== */
 
 export default {
-    async fetch(request, env) {
+    async fetch(request, env, ctx) {
         const url = new URL(request.url);
         const pathname = url.pathname;
         const host = url.hostname;
@@ -7558,7 +7736,7 @@ export default {
             /* ---- 订阅：唯一免鉴权但需要 token ---- */
             if (pathname === "/sub") {
                 if (method !== "GET" && method !== "HEAD") return subNotFound();
-                return await handleSub(env, url, ua, isIpv6Request(request));
+                return await handleSub(env, url, ua, isIpv6Request(request), ctx, request);
             }
 
             /* ---- 公开统计：免鉴权、不读 KV（必须排在 /api 前缀鉴权块之前） ---- */
@@ -7644,6 +7822,15 @@ export default {
                 if (pathname === "/api/keys") {
                     if (method !== "GET") return json({ ok: false, error: "请用 GET" }, 405);
                     return await handleKeys(env);
+                }
+                if (pathname === "/api/sub/history") {
+                    if (method === "GET") return await handleSubHistory(env);
+                    if (method === "DELETE") return await handleSubHistoryClear(env);
+                    return json({ ok: false, error: "请用 GET / DELETE" }, 405);
+                }
+                if (pathname === "/api/sub/preview") {
+                    if (method !== "GET") return json({ ok: false, error: "请用 GET" }, 405);
+                    return await handleSubPreview(env, url, ua, request);
                 }
                 if (pathname === "/api/check") {
                     if (method !== "POST") return json({ ok: false, error: "请用 POST" }, 405);

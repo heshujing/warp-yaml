@@ -258,6 +258,83 @@
                 </div>
             </section>
 
+            <!-- 节点快照：由 app.js 在 /version 构建号达标后移除 hidden 并加载（低版本后端保持隐藏） -->
+            <section class="panel" aria-label="节点快照" id="snap-panel" hidden>
+                <div class="panel-head">
+                    <div class="panel-title">
+                        <span class="panel-icon" aria-hidden="true"><svg class="icon"><use href="#i-nodes"></use></svg></span>
+                        <div>
+                            <h2>节点快照</h2>
+                            <p>客户端每次拉取订阅时实际下发的节点（最近若干次）</p>
+                        </div>
+                    </div>
+                    <div class="snap-head-actions">
+                        <button class="btn" id="btn-snap-refresh" type="button">
+                            <svg class="icon" aria-hidden="true"><use href="#i-refresh"></use></svg><span>刷新记录</span>
+                        </button>
+                        <button class="btn btn-primary" id="btn-snap-preview" type="button">
+                            <svg class="icon" aria-hidden="true"><use href="#i-zap"></use></svg><span>现场生成</span>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="snap-toolbar">
+                    <label class="snap-field" for="snap-select">
+                        <span class="field-label"><span>记录</span></span>
+                        <span class="select-wrap">
+                            <select id="snap-select" disabled>
+                                <option value="">暂无记录</option>
+                            </select>
+                            <svg class="icon uc-chevron" aria-hidden="true"><use href="#i-chevron"></use></svg>
+                        </span>
+                    </label>
+                    <label class="snap-field snap-field-sm" for="snap-preview-client">
+                        <span class="field-label"><span>现场生成方式</span></span>
+                        <span class="select-wrap">
+                            <select id="snap-preview-client">
+                                <option value="mihomo|0">mihomo · IPv4</option>
+                                <option value="mihomo|1">mihomo · IPv6</option>
+                                <option value="shadowrocket|0">小火箭 · IPv4</option>
+                                <option value="shadowrocket|1">小火箭 · IPv6</option>
+                            </select>
+                            <svg class="icon uc-chevron" aria-hidden="true"><use href="#i-chevron"></use></svg>
+                        </span>
+                    </label>
+                </div>
+
+                <div class="snap-meta" id="snap-meta" hidden></div>
+                <div class="snap-counts" id="snap-counts" role="tablist" aria-label="按协议筛选" hidden></div>
+
+                <div class="snap-search" id="snap-search-wrap" hidden>
+                    <input class="input" id="snap-search" type="search" autocomplete="off" spellcheck="false" placeholder="按节点名 / 地址 / 端口 / 网段过滤">
+                </div>
+
+                <div class="snap-table-wrap" id="snap-table-wrap" hidden>
+                    <table class="snap-table">
+                        <thead>
+                            <tr><th scope="col">节点名</th><th scope="col">协议</th><th scope="col">地址</th><th scope="col">端口</th><th scope="col">来源</th></tr>
+                        </thead>
+                        <tbody id="snap-tbody"></tbody>
+                    </table>
+                </div>
+
+                <div class="chain-empty" id="snap-empty">
+                    <span class="empty-ico" aria-hidden="true"><svg class="icon"><use href="#i-nodes"></use></svg></span>
+                    <p class="empty-title">还没有拉取记录</p>
+                    <p class="empty-desc">客户端更新一次订阅后这里就会出现记录；也可以点「现场生成」立即看一份。</p>
+                </div>
+
+                <div class="snap-foot">
+                    <p class="chain-note">
+                        <svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg>
+                        <span>后台不做测速：网段条目每次随机抽 1 个地址，端点与端口交叉展开；真正的「优选」由客户端「⚡ 自动选择」分组按延迟完成。点击地址可复制。</span>
+                    </p>
+                    <button class="btn" id="btn-snap-clear" type="button">
+                        <svg class="icon" aria-hidden="true"><use href="#i-trash"></use></svg><span>清空记录</span>
+                    </button>
+                </div>
+            </section>
+
             <!-- WARP 凭证：初始化入口收在此面板底部 -->
             <section class="panel" aria-label="WARP 凭证">
                 <div class="panel-head">

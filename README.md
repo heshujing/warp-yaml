@@ -98,7 +98,15 @@
 客户端 → 🏠 落地选择（选 🇯🇵 日本-住宅-1）→ 🚀 节点选择（WARP 载体）→ 目标站点
 ```
 
-### 5. 可选：链式落地代理（链式管理）
+### 5. 可选：查看每次下发了哪些节点（节点快照）
+
+「订阅分发」下方的「**节点快照**」面板会记录最近 12 次客户端拉取订阅时实际拿到的节点：
+每个节点的名称、协议、地址、端口，以及地址是从哪个网段随机抽出来的；支持按协议筛选、按关键字过滤、点击地址复制。
+也可以点「现场生成」，按 mihomo / 小火箭 × IPv4 / IPv6 立即生成一份看看（不计入记录）。
+
+> 后台本身**不测速**：网段条目每次随机抽 1 个地址、与端口交叉展开；真正按延迟「优选」的是客户端里的「⚡ 自动选择」分组。
+
+### 6. 可选：链式落地代理（链式管理）
 
 除了内置的 VPN Gate 落地节点，管理面板还支持自己添加**链式落地代理**（SOCKS5 / HTTP / HTTPS 代理）：
 在「链式管理」面板点「添加代理」，可以**自定义代理**（填名称、协议、服务器、端口、可选用户名密码）
@@ -111,7 +119,7 @@
   `/api/check` 验证成功时会签发一个短期**验证凭据**（`verifyToken`，HMAC-SHA256，绑定 `协议 / 地址 / 端口 / 用户名 / 密码`，
   签名原文用 JSON 数组编码避免分隔符歧义，15 分钟内有效），添加时带上它可免于重复验证；**没有、无效或已过期的凭据一律由后端重新验证**，
   `source` 字段只影响节点命名（自定义用 `name`，CM 代理池用 `baseName` 自动编号），不再决定是否跳过验证；
-- 节点名全局唯一：不得与已有链式节点重名，也不得撞上 WARP 节点名（`AmneziaWG-N` / `MASQUE_H2-N` / `MASQUE_H3-N`）、
+- 节点名全局唯一：不得与已有链式节点重名，也不得撞上 WARP 节点名（如 `🛡️ WG 01·2408` / `⚡ MASQUE 01·443` / `🌐 MASQUE-TCP 01·443`，以及旧版 `AmneziaWG-N` 等形态）、
   VPN Gate 落地节点名（`*-住宅-N` / `*-机房-N`）或 mihomo 保留名（`🚀 节点选择` 等）；
 - 同一 `协议 + 地址 + 端口 + 用户名` 的代理只允许保存一次；IPv6 地址统一按规范化形态保存
   （小写、去前导零、最长零段压缩为 `::`，如 `2001:0DB8:0:0:0:0:0:1` 与 `2001:db8::1` 视为同一个地址），
@@ -175,7 +183,16 @@ README.md          本文档
 ### 订阅是怎么生成的
 
 `CFG.endpoints` 给每个协议配一组 `ips` 和一组 `ports`，生成时**交叉展开（笛卡尔积：IP 外层、端口内层）**，
-节点名格式是 `协议-序号`（序号按协议各自从 1 递增，节点名不含端点，端点写在节点的 `server` / `port` 里）。
+节点名格式是 `<图标> <协议简称>[ v6] <地址组号>·<端口>`：
+
+| 协议 | 节点名示例 | 说明 |
+| --- | --- | --- |
+| `AmneziaWG` | `🛡️ WG 03·4500` | WireGuard + 混淆，UDP |
+| `MASQUE_H3` | `⚡ MASQUE 02·443` | MASQUE over HTTP/3（QUIC），UDP |
+| `MASQUE_H2` | `🌐 MASQUE-TCP 01·8443` | MASQUE over HTTP/2，TCP，UDP 被限制时用 |
+
+「地址组号」是该协议 `ips`（IPv6 节点是 `ipv6s`，名字里带 ` v6`）里第几个地址条目：同一组号的节点共用同一个地址、只差端口，
+客户端里一眼就能看出「哪个地址 × 哪个端口」更快。协议内部标识（`AmneziaWG` / `MASQUE_H2` / `MASQUE_H3`）仍用于配置键与 `/stats` 统计。
 H2 与 H3 的可用 IP / 端口只有小部分重合，因此两者分别配置：新增 `MASQUE_H2` 单独控制 H2；**老字段 `MASQUE` 保持原值不动**，
 继续作为 H3 的缺省与旧部署 / 旧 `ips.json` 的兼容兜底（某个协议没有自己的同名配置块时才会回落到 `MASQUE`）：
 
@@ -245,8 +262,8 @@ AmneziaWG 额外含一个不带端口的 `engage.cloudflareclient.com` 条目（
   仅当来源是合法 IPv6 字面量时，在**该协议 IPv4 节点之后**追加 `ipv6s × ports` 的补充节点，
   YAML 与 Shadowrocket 小火箭两条分支一致。
 - 来源是 IPv4、请求头缺失或非法时完全不读取 `ipv6s` 字段，输出与以前逐字节一致（不含 `2606:` 端点）。
-- 命名沿用同协议连续序号（IPv4 在前、IPv6 在后）：内置配置下 IPv6 请求会得到
-  `AmneziaWG-61..68`、`MASQUE_H2-15..28`、`MASQUE_H3-29..56`，共追加 50 个节点；
+- 命名：IPv6 节点名带 ` v6`、地址组号按 `ipv6s` 单独从 01 计（IPv4 在前、IPv6 在后）：内置配置下 IPv6 请求会多出
+  `🛡️ WG v6 01·2408` 这类带 ` v6` 的节点（排在同协议 IPv4 节点之后），共追加 50 个节点；
   总数 152（`AmneziaWG: 68` / `MASQUE_H2: 28` / `MASQUE_H3: 56`），非 IPv6 请求仍是 102。
   仓库在线 `admin/ips.json` 下 IPv4 请求 106、IPv6 请求 156（`AmneziaWG: 72` / `MASQUE_H2: 28` / `MASQUE_H3: 56`）。
 - `ipv6s` 里的 CIDR 每次生成订阅时随机取地址（`/128` 原样使用，避开全零主机位）；非法 IPv6 条目跳过。
@@ -445,6 +462,9 @@ YAML 订阅在生成时同步取一份 VPN Gate 的公共中继列表，渲染�
 | POST | `/api/chain` | 是 | 添加链式落地节点：自定义 `{source:"custom", name, protocol, host, port, username?, password?, verifyToken?}`；CM 代理池 `{source:"cm", baseName, protocol, host, port, username?, password?, verifyToken?}`（自动编号）。携带有效 `verifyToken` 时免重复验证，**没有 / 无效 / 过期的 `verifyToken` 一律由后端重新执行代理验证**（`source` 只影响命名）；成功 `{ok:true, node}`，冲突 409（`NAME_CONFLICT` / `DUPLICATE_PROXY`），验证失败 400（`CHECK_FAILED`） |
 | PATCH | `/api/chain` | 是 | 重排链式落地节点顺序：请求 `{order:["id1","id2",...]}`（必须是当前全部节点 id 的完整无重复集合），按该顺序写回 `chain:nodes:v1`；成功 `{ok:true, nodes:[...]}`，非法入参 400 `INVALID_ORDER`，集合不完整 / 重复 / 未知 id 409 `ORDER_MISMATCH`，KV 读失败或损坏 500（不覆盖存量） |
 | DELETE | `/api/chain?id=<id>` | 是 | 删除指定链式落地节点：成功 `{ok:true}`，不存在 404 |
+| GET | `/api/sub/history` | 是 | 最近 12 次客户端拉取订阅时**实际下发的节点快照**（新的在前）：时间、客户端类型、UA、是否 IPv6、接入机房、端点来源（在线 / 内置），以及每个节点的名称 / 协议 / 地址 / 端口 / 来源网段；不含私钥、token 与代理密码 |
+| DELETE | `/api/sub/history` | 是 | 清空拉取历史 |
+| GET | `/api/sub/preview?client=mihomo\|shadowrocket&ipv6=0\|1` | 是 | 按与 `/sub` 完全相同的逻辑现场生成一次，只返回节点快照（不返回订阅正文、不计入历史） |
 | GET | `/sub?token=...` | token | 订阅配置；token 缺失/错误一律 404，不返回任何提示。按请求 UA 分流：UA 小写包含 `shadowrocket` 返回小火箭订阅（`wg://` / `masque://` 链接的 Base64 列表，`text/plain`），其余 UA 返回 mihomo YAML；来源 IP 为 IPv6（优先 `CF-Connecting-IP`，缺失回退 `X-Forwarded-For` 首项 / `X-Real-IP` 判定）时追加各协议 `ipv6s` 补充节点，否则保持原 IPv4 输出不变 |
 | GET | `/stats` | 否 | 公开统计（免鉴权、不读 KV）：实时拉取 `ips.json`（透传访问者请求的 `User-Agent`，请求未带 UA 时不主动设置）后返回 JSON，示例 `{"ok":true,"AmneziaWG":60,"MASQUE_H2":14,"MASQUE_H3":28,"total":102}` —— `AmneziaWG` / `MASQUE_H2` / `MASQUE_H3` 为各协议节点数（字段名即协议原名），`total` 为合计（`application/json; charset=utf-8`、`Cache-Control: no-store`）；`/api/stats` 为同义别名，只接受 GET / HEAD（HEAD 同头无正文），其它方法 405 |
 | GET | `/admin` | 是 | 301 → `/admin/` |
@@ -492,6 +512,7 @@ Cloudflare 最终一致机制决定，通常很快）。
 | `warp:masque:v1` | JSON | MASQUE 设备凭证（含私钥） |
 | `auth:subToken` | `{token, ts}` | 订阅 token；每次直读 KV，不进内存缓存（`/api/status`、`/api/subtoken`、`/sub` 各 1 次 get），重置后旧 token 立即失效，不受 300s isolate 缓存影响 |
 | `auth:session:v1` | `{secret, ts}` | 会话令牌签名密钥（首次登录时随机生成，走 KV 内存缓存）；删除它等于「踢出全部会话」 |
+| `sub:history:v1` | JSON 数组 | 节点快照：最近 12 次 `/sub` 拉取实际下发的节点清单（每次拉取 1 次读 + 1 次写，在 `waitUntil` 里完成，不影响响应耗时） |
 | `auth:fail:<IP>`（已废弃） | — | 旧版本的登录失败计数键，现已不再读 / 写 / 删；计数改为 isolate 级纯内存（按 IP、10 分钟滑动窗口、容量上限 4096 条） |
 | `vpngate:pool:v2` | `{at, nodes}` | VPN Gate 落地节点库存（`nodes` ≤24 个，不设过期）：每次 YAML `/sub` 先读它；上游成功则原样覆写为最新版（至多每 10 分钟 1 次），再与覆盖前库存合并下发（响应最多 48 个）；上游失败保留原值，只用库存兜底 |
 | `chain:nodes:v1` | JSON 数组 | 链式落地节点列表（`{id, name, protocol, host, port, username, password, source, createdAt}`）；每次读取直连 KV，不进 300s 内存缓存，写入后立即生效；包含代理凭据（含密码）：管理接口仅返回给已鉴权的管理员，但订阅 YAML（`/sub?token=...`）会把用户名 / 密码写入链式节点以便客户端连接，因此持有订阅 token 等同于可获取这些凭据 |

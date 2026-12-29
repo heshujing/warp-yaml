@@ -5989,3 +5989,247 @@ body.is-sorting {
         margin-left: 2px;
     }
 }
+
+/* ----------------------------------------------------------------------------
+ * 节点快照（/api/sub/history · /api/sub/preview）
+ * -------------------------------------------------------------------------- */
+
+.snap-head-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.snap-toolbar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 220px);
+    gap: 10px 12px;
+    margin: 0 0 12px;
+}
+
+.snap-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+}
+
+.snap-field select {
+    text-overflow: ellipsis;
+}
+
+.snap-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 8px;
+    margin: 0 0 10px;
+}
+
+.snap-meta-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 100%;
+    padding: 3px 9px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--surface-2);
+    font-size: 11.5px;
+    line-height: 1.5;
+}
+
+.snap-meta-k {
+    color: var(--faint);
+    font-weight: 600;
+}
+
+.snap-meta-v {
+    overflow: hidden;
+    color: var(--ink-2);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.snap-counts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0 0 10px;
+}
+
+.snap-count {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 11px;
+    border: 1px solid var(--line-strong);
+    border-radius: 999px;
+    background: var(--surface);
+    color: var(--ink-2);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.snap-count strong {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--muted);
+}
+
+.snap-count:hover {
+    border-color: var(--accent);
+}
+
+.snap-count:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.snap-count.is-active {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent-strong);
+}
+
+.snap-count.is-active strong {
+    color: var(--accent-strong);
+}
+
+.snap-search {
+    margin: 0 0 10px;
+}
+
+.snap-search .input {
+    height: 36px;
+}
+
+.snap-table-wrap {
+    max-height: 460px;
+    overflow: auto;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--surface);
+}
+
+.snap-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.5px;
+}
+
+.snap-table th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--line);
+    background: var(--surface-2);
+    color: var(--muted);
+    font-size: 11.5px;
+    font-weight: 650;
+    text-align: left;
+    white-space: nowrap;
+}
+
+.snap-table td {
+    padding: 6px 12px;
+    border-bottom: 1px solid var(--line);
+    color: var(--ink-2);
+    vertical-align: middle;
+}
+
+.snap-table tbody tr:last-child td {
+    border-bottom: 0;
+}
+
+.snap-table tbody tr:hover td {
+    background: var(--accent-softer);
+}
+
+.snap-name {
+    font-weight: 600;
+    color: var(--ink);
+    white-space: nowrap;
+}
+
+.snap-proto,
+.snap-port {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    white-space: nowrap;
+}
+
+.snap-src {
+    color: var(--muted);
+    font-size: 11.5px;
+}
+
+.snap-none {
+    padding: 18px 12px;
+    color: var(--faint);
+    text-align: center;
+}
+
+.snap-addr {
+    padding: 2px 6px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--ink);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    cursor: pointer;
+    word-break: break-all;
+    text-align: left;
+}
+
+.snap-addr:hover {
+    border-color: var(--line-strong);
+    background: var(--surface-2);
+}
+
+.snap-addr:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.snap-addr.is-copied {
+    border-color: var(--ok);
+    background: var(--ok-soft);
+    color: var(--ok-text);
+}
+
+.snap-foot {
+    display: flex;
+    align-items: flex-end;
+    gap: 10px;
+    margin-top: 12px;
+}
+
+.snap-foot .chain-note {
+    flex: 1;
+    margin: 0;
+}
+
+@media (max-width: 720px) {
+    .snap-toolbar {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .snap-foot {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .snap-src {
+        display: none;
+    }
+
+    .snap-table th:last-child {
+        display: none;
+    }
+}

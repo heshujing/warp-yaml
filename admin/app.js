@@ -799,6 +799,7 @@
                 // 版本门控：只有后端构建号达标才展示并初始化链式管理；
                 // /version 失败 / 格式非法 / 最后一段非数字时保持隐藏，且不发起任何链式请求。
                 if (state.chain.build >= CHAIN_MIN_BUILD) enableChainPanel();
+                if (state.chain.build >= SNAP_MIN_BUILD) enableSnapPanel();
             }).catch(function () {
                 /* 网络异常 / 链上抛错：回落到兜底版本号 */
                 showVersion(DEFAULT_VERSION);
@@ -2824,7 +2825,7 @@
     /* 与后端一致：mihomo 保留名 / WARP 节点名形态 / VPN Gate 节点名形态 */
     var CHAIN_RESERVED_NAMES = ["🚀 节点选择", "⚡ 自动选择", "🏠 落地选择", "DIRECT", "REJECT", "GLOBAL", "PASS"];
     var CHAIN_WARP_LABELS = ["AmneziaWG", "MASQUE_H2", "MASQUE_H3"];
-    var CHAIN_WARP_NAME_RE = /^(?:AmneziaWG|MASQUE_H2|MASQUE_H3)(?:-\d+)+$/;
+    var CHAIN_WARP_NAME_RE = /^(?:(?:AmneziaWG|MASQUE_H2|MASQUE_H3)(?:-\d+)+|(?:🛡️ WG|⚡ MASQUE|🌐 MASQUE-TCP)(?: v6)? \d+·\d+(?:-\d+)*)$/;
     var CHAIN_VPNGATE_NAME_RE = /-(?:住宅|机房)-\d+$/;
     /* CM 池条目验证并发度 / 已添加节点全部测试并发度 */
     var CHAIN_CM_CHECK_WORKERS = 6;
@@ -4987,7 +4988,7 @@
         for (var j = 0; j < CHAIN_WARP_LABELS.length; j += 1) {
             if (text === CHAIN_WARP_LABELS[j]) return "该名称与 WARP 节点命名冲突";
         }
-        if (CHAIN_WARP_NAME_RE.test(text)) return "该名称与 WARP 节点命名冲突（<协议>-<序号> 形态）";
+        if (CHAIN_WARP_NAME_RE.test(text)) return "该名称与 WARP 节点命名冲突（如 🛡️ WG 01·2408）";
         if (CHAIN_VPNGATE_NAME_RE.test(text)) return "该名称与 VPN Gate 节点命名冲突（-住宅-序号 / -机房-序号 结尾）";
         for (var k = 0; k < state.chain.nodes.length; k += 1) {
             var node = state.chain.nodes[k];
@@ -6401,6 +6402,345 @@
             log("加载面板数据失败：" + (e && e.message ? e.message : e), "err");
             renderData();
         }
+    }
+
+    /* ------------------------------ 节点快照 ------------------------------ */
+
+    /* 版本门控：后端构建号 >= 该值才有 /api/sub/history 与 /api/sub/preview */
+    var SNAP_MIN_BUILD = 20261230030000;
+    var SNAP_PROTOCOLS = ["AmneziaWG", "MASQUE_H3", "MASQUE_H2"];
+    /* 与后端 WARP_NODE_LABELS 一致：协议内部标识 -> 展示简称 */
+    var SNAP_PROTOCOL_LABELS = { AmneziaWG: "🛡️ WG", MASQUE_H3: "⚡ MASQUE", MASQUE_H2: "🌐 MASQUE-TCP" };
+    var SNAP_PROTOCOL_HINTS = {
+        AmneziaWG: "AmneziaWG（WireGuard + 混淆，UDP）",
+        MASQUE_H3: "MASQUE over HTTP/3（QUIC，UDP）",
+        MASQUE_H2: "MASQUE over HTTP/2（TCP，UDP 受限时用）"
+    };
+    var SNAP_PROTO_TEXT = { AmneziaWG: "AmneziaWG", MASQUE_H3: "MASQUE · QUIC", MASQUE_H2: "MASQUE · TCP" };
+    var SNAP_RENDER_LIMIT = 400;
+
+    var snap = {
+        enabled: false,
+        loading: false,
+        items: [],        // 拉取历史（新的在前）
+        preview: null,    // 最近一次现场生成的快照
+        selected: "",     // 当前展示的快照 id
+        filter: "all",    // all / AmneziaWG / MASQUE_H2 / MASQUE_H3 / landing
+        query: ""
+    };
+    var snapEl = {};
+
+    function cacheSnapEls() {
+        snapEl = {
+            panel: $("snap-panel"),
+            select: $("snap-select"),
+            previewClient: $("snap-preview-client"),
+            meta: $("snap-meta"),
+            counts: $("snap-counts"),
+            searchWrap: $("snap-search-wrap"),
+            search: $("snap-search"),
+            tableWrap: $("snap-table-wrap"),
+            tbody: $("snap-tbody"),
+            empty: $("snap-empty"),
+            btnRefresh: $("btn-snap-refresh"),
+            btnPreview: $("btn-snap-preview"),
+            btnClear: $("btn-snap-clear")
+        };
+    }
+
+    function enableSnapPanel() {
+        if (snap.enabled) return;
+        cacheSnapEls();
+        if (!snapEl.panel) return;
+        snap.enabled = true;
+        snapEl.panel.hidden = false;
+        snapEl.btnRefresh.addEventListener("click", runSafely(function () { return loadSnapHistory(true); }));
+        snapEl.btnPreview.addEventListener("click", runSafely(runSnapPreview));
+        snapEl.btnClear.addEventListener("click", runSafely(clearSnapHistory));
+        snapEl.select.addEventListener("change", function () {
+            snap.selected = snapEl.select.value;
+            renderSnap();
+        });
+        snapEl.search.addEventListener("input", function () {
+            snap.query = snapEl.search.value.trim().toLowerCase();
+            renderSnapTable();
+        });
+        snapEl.tbody.addEventListener("click", function (ev) {
+            var btn = ev.target && ev.target.closest ? ev.target.closest("button[data-copy]") : null;
+            if (!btn) return;
+            copyText(btn.getAttribute("data-copy")).then(function (ok) {
+                if (ok) flashSnapCopied(btn);
+                else toast("复制失败，请手动选择", "err");
+            });
+        });
+        loadSnapHistory(false);
+    }
+
+    function flashSnapCopied(btn) {
+        btn.classList.add("is-copied");
+        window.setTimeout(function () { btn.classList.remove("is-copied"); }, 1100);
+    }
+
+    function setSnapBusy(busy) {
+        snap.loading = busy;
+        snapEl.btnRefresh.disabled = busy;
+        snapEl.btnPreview.disabled = busy;
+        snapEl.btnClear.disabled = busy;
+        snapEl.btnPreview.setAttribute("aria-busy", busy ? "true" : "false");
+    }
+
+    async function loadSnapHistory(manual) {
+        if (snap.loading) return;
+        setSnapBusy(true);
+        try {
+            var r = await api("/api/sub/history");
+            if (!r.ok) throw new Error(errOf(r));
+            snap.items = r.body && Array.isArray(r.body.items) ? r.body.items : [];
+            var stillThere = snap.selected && (snapById(snap.selected) !== null);
+            if (!stillThere) snap.selected = snap.items.length ? snap.items[0].id : (snap.preview ? snap.preview.id : "");
+            renderSnap();
+            if (manual) toast("已刷新，共 " + snap.items.length + " 条拉取记录", "info");
+        } catch (e) {
+            log("读取节点快照失败：" + chainErrText(e), "err");
+            if (manual) toast("读取失败：" + chainErrText(e), "err");
+        } finally {
+            setSnapBusy(false);
+        }
+    }
+
+    async function runSnapPreview() {
+        if (snap.loading) return;
+        var parts = String(snapEl.previewClient.value || "mihomo|0").split("|");
+        setSnapBusy(true);
+        try {
+            var r = await api("/api/sub/preview?client=" + encodeURIComponent(parts[0]) + "&ipv6=" + (parts[1] === "1" ? "1" : "0"));
+            if (!r.ok || !r.body || !r.body.snapshot) throw new Error(errOf(r));
+            snap.preview = r.body.snapshot;
+            snap.selected = snap.preview.id;
+            renderSnap();
+            log("现场生成节点快照：" + snapTotal(snap.preview) + " 个节点", "ok");
+        } catch (e) {
+            toast("生成失败：" + chainErrText(e), "err");
+            log("现场生成节点快照失败：" + chainErrText(e), "err");
+        } finally {
+            setSnapBusy(false);
+        }
+    }
+
+    async function clearSnapHistory() {
+        if (snap.loading || !snap.items.length) return;
+        if (!window.confirm("确定清空全部拉取记录？")) return;
+        setSnapBusy(true);
+        try {
+            var r = await api("/api/sub/history", { method: "DELETE" });
+            if (!r.ok) throw new Error(errOf(r));
+            snap.items = [];
+            snap.selected = snap.preview ? snap.preview.id : "";
+            renderSnap();
+            toast("已清空拉取记录", "ok");
+        } catch (e) {
+            toast("清空失败：" + chainErrText(e), "err");
+        } finally {
+            setSnapBusy(false);
+        }
+    }
+
+    function snapById(id) {
+        if (snap.preview && snap.preview.id === id) return snap.preview;
+        for (var i = 0; i < snap.items.length; i++) {
+            if (snap.items[i] && snap.items[i].id === id) return snap.items[i];
+        }
+        return null;
+    }
+
+    function snapList(s, key) {
+        return s && Array.isArray(s[key]) ? s[key] : [];
+    }
+
+    function snapTotal(s) {
+        return snapList(s, "warp").length + snapList(s, "landing").length;
+    }
+
+    function snapClientText(s) {
+        return (s.client === "shadowrocket" ? "小火箭" : "mihomo") + " · " + (s.ipv6 ? "IPv6" : "IPv4");
+    }
+
+    function snapOptionText(s) {
+        var head = s.kind === "preview" ? "现场生成 " + fmtDateTime(s.at) : fmtDateTime(s.at);
+        var tail = [snapClientText(s)];
+        if (s.colo) tail.push(s.colo);
+        tail.push(snapTotal(s) + " 个节点");
+        return head + " · " + tail.join(" · ");
+    }
+
+    function renderSnapSelect() {
+        var sel = snapEl.select;
+        clearNode(sel);
+        var list = [];
+        if (snap.preview) list.push(snap.preview);
+        for (var i = 0; i < snap.items.length; i++) list.push(snap.items[i]);
+        if (!list.length) {
+            var none = document.createElement("option");
+            none.value = "";
+            none.textContent = "暂无记录";
+            sel.appendChild(none);
+            sel.disabled = true;
+            return;
+        }
+        for (var j = 0; j < list.length; j++) {
+            var opt = document.createElement("option");
+            opt.value = list[j].id;
+            opt.textContent = snapOptionText(list[j]);
+            sel.appendChild(opt);
+        }
+        sel.disabled = false;
+        sel.value = snap.selected;
+    }
+
+    function snapMetaItem(label, value, title) {
+        var item = document.createElement("span");
+        item.className = "snap-meta-item";
+        var k = document.createElement("span");
+        k.className = "snap-meta-k";
+        k.textContent = label;
+        var v = document.createElement("span");
+        v.className = "snap-meta-v";
+        v.textContent = value;
+        if (title) item.title = title;
+        item.appendChild(k);
+        item.appendChild(v);
+        return item;
+    }
+
+    function renderSnapMeta(s) {
+        clearNode(snapEl.meta);
+        snapEl.meta.appendChild(snapMetaItem("时间", fmtDateTime(s.at)));
+        snapEl.meta.appendChild(snapMetaItem("类型", s.kind === "preview" ? "后台现场生成" : "客户端拉取"));
+        snapEl.meta.appendChild(snapMetaItem("客户端", snapClientText(s)));
+        snapEl.meta.appendChild(snapMetaItem("端点来源", s.endpointSource === "remote" ? "在线 ips.json" : "内置配置（在线拉取失败）"));
+        if (s.colo || s.country) {
+            snapEl.meta.appendChild(snapMetaItem("接入", [s.country, s.colo].filter(Boolean).join(" · "), "请求来源国家 · Cloudflare 机房"));
+        }
+        if (s.ua) snapEl.meta.appendChild(snapMetaItem("UA", s.ua.length > 48 ? s.ua.slice(0, 48) + "…" : s.ua, s.ua));
+    }
+
+    function snapCountChip(key, label, count, hint) {
+        var btn = document.createElement("button");
+        btn.type = "button";
+        if (hint) btn.title = hint;
+        btn.className = "snap-count" + (snap.filter === key ? " is-active" : "");
+        btn.setAttribute("role", "tab");
+        btn.setAttribute("aria-selected", snap.filter === key ? "true" : "false");
+        var k = document.createElement("span");
+        k.textContent = label;
+        var v = document.createElement("strong");
+        v.textContent = String(count);
+        btn.appendChild(k);
+        btn.appendChild(v);
+        btn.addEventListener("click", function () {
+            snap.filter = key;
+            renderSnapCounts(snapById(snap.selected));
+            renderSnapTable();
+        });
+        return btn;
+    }
+
+    function renderSnapCounts(s) {
+        clearNode(snapEl.counts);
+        if (!s) return;
+        var warp = snapList(s, "warp");
+        snapEl.counts.appendChild(snapCountChip("all", "全部", snapTotal(s)));
+        for (var i = 0; i < SNAP_PROTOCOLS.length; i++) {
+            var p = SNAP_PROTOCOLS[i];
+            var n = 0;
+            for (var j = 0; j < warp.length; j++) if (warp[j].p === p) n++;
+            snapEl.counts.appendChild(snapCountChip(p, SNAP_PROTOCOL_LABELS[p] || p, n, SNAP_PROTOCOL_HINTS[p]));
+        }
+        snapEl.counts.appendChild(snapCountChip("landing", "落地", snapList(s, "landing").length));
+    }
+
+    /** 把快照节点统一成表格行：{name, proto, server, port, source}。 */
+    function snapRows(s) {
+        var rows = [];
+        var warp = snapList(s, "warp");
+        for (var i = 0; i < warp.length; i++) {
+            var w = warp[i];
+            var src = w.c ? "网段 " + w.c + " 随机" : (w.v6 ? "固定 IPv6" : "固定地址");
+            rows.push({ group: w.p, name: w.n, proto: SNAP_PROTO_TEXT[w.p] || w.p, server: w.s, port: w.o, source: src });
+        }
+        var landing = snapList(s, "landing");
+        for (var k = 0; k < landing.length; k++) {
+            var l = landing[k];
+            var lsrc = l.src === "vpngate"
+                ? "VPN Gate " + (l.cc || "") + (l.idc ? " 机房" : " 住宅")
+                : "链式代理";
+            rows.push({ group: "landing", name: l.n, proto: String(l.p || "").toUpperCase(), server: l.s, port: l.o, source: lsrc });
+        }
+        return rows;
+    }
+
+    function snapCell(row, text, className) {
+        var td = document.createElement("td");
+        if (className) td.className = className;
+        td.textContent = text;
+        row.appendChild(td);
+        return td;
+    }
+
+    function renderSnapTable() {
+        var s = snapById(snap.selected);
+        clearNode(snapEl.tbody);
+        if (!s) return;
+        var q = snap.query;
+        var rows = snapRows(s).filter(function (r) {
+            if (snap.filter !== "all" && r.group !== snap.filter) return false;
+            if (!q) return true;
+            return (r.name + " " + r.server + " " + r.port + " " + r.source + " " + r.proto).toLowerCase().indexOf(q) >= 0;
+        });
+        var shown = rows.slice(0, SNAP_RENDER_LIMIT);
+        var frag = document.createDocumentFragment();
+        for (var i = 0; i < shown.length; i++) {
+            var r = shown[i];
+            var tr = document.createElement("tr");
+            snapCell(tr, r.name, "snap-name");
+            snapCell(tr, r.proto, "snap-proto");
+            var tdAddr = document.createElement("td");
+            var btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "snap-addr";
+            btn.textContent = r.server;
+            btn.setAttribute("data-copy", r.server);
+            btn.title = "复制地址";
+            tdAddr.appendChild(btn);
+            tr.appendChild(tdAddr);
+            snapCell(tr, String(r.port), "snap-port");
+            snapCell(tr, r.source, "snap-src");
+            frag.appendChild(tr);
+        }
+        if (!shown.length) {
+            var trEmpty = document.createElement("tr");
+            var td = snapCell(trEmpty, "没有匹配的节点", "snap-none");
+            td.colSpan = 5;
+            frag.appendChild(trEmpty);
+        }
+        snapEl.tbody.appendChild(frag);
+    }
+
+    function renderSnap() {
+        if (!snap.enabled) return;
+        renderSnapSelect();
+        var s = snapById(snap.selected);
+        var has = !!s;
+        snapEl.meta.hidden = !has;
+        snapEl.counts.hidden = !has;
+        snapEl.searchWrap.hidden = !has;
+        snapEl.tableWrap.hidden = !has;
+        snapEl.empty.hidden = has;
+        snapEl.btnClear.disabled = !snap.items.length;
+        if (!has) return;
+        renderSnapMeta(s);
+        renderSnapCounts(s);
+        renderSnapTable();
     }
 
     function boot() {
